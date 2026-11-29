@@ -13,7 +13,8 @@ proof="$PWD/formal/sda-linear/SDA_Linear.lean"
 work="$(mktemp -d)"
 git clone --depth 1 --branch v4.19.0 https://github.com/leanprover-community/mathlib4.git "$work/mathlib4"
 cd "$work/mathlib4"
-lake exe cache get
+lake exe cache get Mathlib.Data.Real.Basic Mathlib.Algebra.BigOperators.Ring.Finset \
+  Mathlib.Tactic.Ring Mathlib.Tactic.Linarith Mathlib.Tactic.NormNum
 lake env lean -DwarningAsError=true "$proof"
 ```
 
