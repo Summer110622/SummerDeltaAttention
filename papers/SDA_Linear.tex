@@ -1,0 +1,92 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.91in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage[hidelinks]{hyperref}
+\title{\textbf{SDA-Linear: Blockwise Delta Memory\\with Residual Archive Reads}}
+\author{SummerAI/O}
+\date{Technical note (draft for review)}
+\begin{document}
+\maketitle
+\begin{abstract}
+SDA-Linear combines a block-diagonal delta memory with an optional,
+bounded archive read. We specify the update and read rules, identify
+sufficient conditions for exact recovery, and distinguish algebraic
+guarantees from retrieval accuracy and runtime. The accompanying Lean
+4 formalization covers the finite-dimensional algebra over the real
+numbers, including a counterexample to treating global normalization
+as per-block normalization.
+\end{abstract}
+\section{Blockwise state and update}
+Let $d=mb$, with $m$ blocks of width $b$. A state is the collection
+$(S_a)_{a=1}^m$ of $b\times b$ matrices. Write $R_S(q)_a=S_a^\top q_a$.
+On a write of key $k$ and value $v$ at rate $\beta$, the block update is
+\begin{equation}
+S'_a=S_a+\beta k_a(v_a-S_a^\top k_a)^\top.
+\end{equation}
+For $e_a=v_a-R_S(k)_a$, the post-update error on the \emph{same} key
+satisfies
+\begin{equation}
+ v_a-R_{S'}(k)_a=(1-\beta\|k_a\|_2^2)e_a.
+\end{equation}
+Thus its magnitude cannot increase when
+$\beta\|k_a\|_2^2\in[0,2]$; this is a statement about the currently
+written key, not preservation under subsequent writes. With $\beta=1$
+and \emph{each} block of the key unit-normalized, the update recovers
+$v$ exactly on the written key. Global unit norm is insufficient:
+for two scalar blocks with $k=(3/5,4/5)$, $S=0$, $v=(1,1)$ and
+$\beta=1$, the first output is $9/25\neq 1$.
+\section{Residual archive read}
+An external selector either declines to return an entry or accepts one
+stored key--value pair $(k^\star,v^\star)$. The hard read is
+\begin{equation}
+ \widehat v(q)=\begin{cases}
+ R_S(q-k^\star)+v^\star & \text{if the selector accepts the pair},\\
+ R_S(q) & \text{otherwise}.
+ \end{cases}
+\end{equation}
+If the selected key equals $q$, the state term vanishes and the output
+is exactly its stored value, irrespective of $S$. If multiple entries
+share a key, this does not resolve which value should be selected.
+For a scalar gate $g$, the one-pass form
+$R_S(q-gk^\star)+gv^\star$
+equals
+$R_S(q)+g(v^\star-R_S(k^\star))$.
+For an accepted approximate match, the residual
+$\widehat v(q)-v^\star=R_S(q-k^\star)$
+need not be small unless the state and key mismatch are controlled.
+\newpage
+\section{What is counted}
+The state stores $mb^2=db$ scalars. A single state traversal and one
+dot-product pass over $c$ already shortlisted keys visit $db+cd=d(b+c)$
+coordinate pairs. For $m=16$, $b=4$, $c=4$ this is 512 visits.
+This is not a full operation count, does not count a simultaneous
+state update, and excludes candidate generation, archive maintenance,
+projections, and storage for the archive itself. The count is linear in
+$d$ if $b$ and $c$ are fixed. It does not establish wall-clock speed
+or an asymptotic bound for an arbitrary selector.
+\section{Formal coverage and reproducibility}
+\begin{description}
+\item[Write:] Exact residual identity, coordinate-wise non-expansion
+under the stated effective step-size bound, and exact recovery with
+unit norm in every block.
+\item[Read:] Exact hard recall for a selected exact match, miss
+fallback, and the fused gated identity.
+\item[Scope checks:] Global-normalization counterexample, symbolic
+coordinate-visit count, and a concrete specialization.
+\end{description}
+These are nine theorems in \texttt{SDA\_Linear.lean}. The prior
+verified run used Lean 4.19.0 and Mathlib v4.19.0 with warnings treated
+as errors. The proof file prints its axiom dependencies. With the
+matching Mathlib checkout and its build cache present, run from the
+Mathlib root:
+\begin{quote}\small\ttfamily
+lake env lean -DwarningAsError=true /path/to/SDA\_Linear.lean
+\end{quote}
+\section{Limitations}
+The formalization uses exact real arithmetic. It verifies neither
+finite-precision behavior nor the archive selector's correctness,
+causal scheduling, or resource usage. It does not establish a ranking
+against other attention mechanisms. An empirical comparison would
+need fixed byte and compute budgets, matched numerical precision,
+and separate measurement of selector recall and end-to-end quality.
+\end{document}
