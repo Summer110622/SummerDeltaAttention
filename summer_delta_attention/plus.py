@@ -34,7 +34,7 @@ import hashlib
 
 import numpy as np
 
-from .reference import _matching_unit_slot
+from .reference import _matching_unit_slot, _finite_delta_update, _scaled_read, _integer_dimension
 
 
 def _qmax(bits: int) -> int:
@@ -83,16 +83,24 @@ class SummerDeltaAttentionPlus:
                  n_clusters: int | None = None, softmax_scale: float = 32.0,
                  seed: int = 0, dtype=np.float64, overwrite_tol: float = 1e-9,
                  exact_identity: bool = True):
-        if key_dim <= 0 or value_dim <= 0 or capacity < 0:
-            raise ValueError("Dimensions must be positive and capacity nonnegative")
-        if bits is not None and not (isinstance(bits, int) and 2 <= bits <= 8):
-            raise ValueError("bits must be None or an integer in 2..8")
+        key_dim = _integer_dimension(key_dim, "key_dim")
+        value_dim = _integer_dimension(value_dim, "value_dim")
+        capacity = _integer_dimension(capacity, "capacity", 0)
+        if bits is not None:
+            bits = _integer_dimension(bits, "bits", 2)
+            if bits > 8:
+                raise ValueError("bits must be None or an integer in 2..8")
         if not (0 < beta <= 1):
             raise ValueError("Require 0 < beta <= 1")
-        if gate_temperature < 0 or softmax_scale <= 0:
-            raise ValueError("Require gate_temperature >= 0 and softmax_scale > 0")
-        if top_m < 1 or probe < 1 or (n_clusters is not None and n_clusters < 1):
-            raise ValueError("top_m, probe and n_clusters must be positive")
+        if not np.isfinite(threshold) or not -1 <= threshold <= 1:
+            raise ValueError("threshold must be finite and in [-1, 1]")
+        if (not np.isfinite(gate_temperature) or gate_temperature < 0 or
+                not np.isfinite(softmax_scale) or softmax_scale <= 0):
+            raise ValueError("Require finite gate_temperature >= 0 and softmax_scale > 0")
+        top_m = _integer_dimension(top_m, "top_m")
+        probe = _integer_dimension(probe, "probe")
+        if n_clusters is not None:
+            n_clusters = _integer_dimension(n_clusters, "n_clusters")
         self.key_dim, self.value_dim, self.capacity = key_dim, value_dim, capacity
         self.bits, self.beta, self.threshold = bits, beta, threshold
         self.gate_temperature, self.gated, self.use_state = gate_temperature, gated, use_state
@@ -139,8 +147,12 @@ class SummerDeltaAttentionPlus:
         peak = np.max(np.abs(x))
         if peak == 0:
             raise ValueError("Vector must have nonzero norm")
-        x = x / peak
-        return x / np.linalg.norm(x)
+        calc = np.result_type(self.dtype, np.float32)
+        x = x.astype(calc) / calc.type(peak)
+        norm = np.linalg.norm(x)
+        if not np.isfinite(norm) or not norm > 0:
+            raise ValueError("Vector norm cannot be represented")
+        return (x / norm).astype(self.dtype)
 
     def _encode(self, x: np.ndarray):
         if self.bits is None:
@@ -178,7 +190,12 @@ class SummerDeltaAttentionPlus:
         z = self._decode(self._kq[idx], self._ks[idx] if self.bits is not None else self._ks)
         # Normalization also removes the residual scale rounding error. A
         # quantized direction need not match the original direction exactly.
-        return z / np.linalg.norm(z, axis=1, keepdims=True)
+        calc = np.result_type(self.dtype, np.float32)
+        z = z.astype(calc)
+        norms = np.linalg.norm(z, axis=1, keepdims=True)
+        if not np.isfinite(norms).all() or (norms <= 0).any():
+            raise ValueError("Decoded key norm must be finite and nonzero")
+        return (z / norms).astype(self.dtype)
 
     @staticmethod
     def _fingerprint(key: np.ndarray) -> np.uint64:
@@ -187,10 +204,15 @@ class SummerDeltaAttentionPlus:
         # Compute fingerprint from the input in FP64, independently of the
         # archive/state dtype; normalizing in FP32 amplifies scale roundoff
         # at hash bin boundaries. Input validity is checked by write().
-        key = np.asarray(key, dtype=np.float64)
-        key = key / np.max(np.abs(key))
+        raw = np.asarray(key)
+        calc = np.result_type(raw.dtype, np.float64) if np.issubdtype(raw.dtype, np.floating) else np.float64
+        key = np.asarray(key, dtype=calc)
+        peak = np.max(np.abs(key))
+        if not np.isfinite(key).all() or not peak > 0:
+            raise ValueError("Fingerprint key must be finite and nonzero")
+        key = key / peak
         key = key / np.linalg.norm(key)
-        canonical = np.rint(key * 1_000_000).astype("<i4")
+        canonical = np.rint(key.astype(np.float64) * 1_000_000).astype("<i4")
         digest = hashlib.blake2b(canonical.tobytes(), digest_size=8).digest()
         return np.uint64(int.from_bytes(digest, "little"))
 
@@ -218,12 +240,14 @@ class SummerDeltaAttentionPlus:
             k_code, k_scale = self._encode(k)
             v_code, v_scale = self._encode(v)
             if self.bits is not None:
-                k_scale = self._scale_dtype.type(
-                    1 / np.linalg.norm(k_code.astype(np.float64)))
+                norm = np.linalg.norm(k_code.astype(np.float64))
+                if not np.isfinite(norm) or norm <= 0:
+                    raise ValueError("Encoded key norm must be finite and nonzero")
+                k_scale = self._scale_dtype.type(1 / norm)
                 if not np.isfinite(self._decode(v_code, np.asarray(v_scale))).all():
                     raise ValueError("Quantized value cannot be decoded finitely")
         if self.use_state:
-            self.state += self.beta * np.outer(k, v - k @ self.state)
+            self.state[:] = _finite_delta_update(self.state, k, v, self.beta)
         self._seen += 1
         if self.capacity == 0:
             return
@@ -248,33 +272,36 @@ class SummerDeltaAttentionPlus:
     def _ensure_index(self) -> None:
         if not self._dirty:
             return
-        self._dirty = False
         n = self._size
         c = min(self.n_clusters or max(1, int(n ** 0.5)), n)
         if n < self._MIN_INDEXED or c <= 1 or c <= self.probe:
             self._cent, self._members = None, []
+            self._dirty = False
             return
-        z = self._decode_keys(slice(0, n))
+        # FP16 epsilon underflow and large cluster sums must not poison the
+        # index. Keep nonempty zero-sum/empty centroids unchanged.
+        z = self._decode_keys(slice(0, n)).astype(np.result_type(self.dtype, np.float32))
         index_rng = np.random.default_rng(self._index_rng_seed)
         cent = z[index_rng.choice(n, c, replace=False)].copy()
         for _ in range(self._KMEANS_ITERS):
             a = np.argmax(z @ cent.T, axis=1)
             sums = np.zeros_like(cent)
             np.add.at(sums, a, z)
-            counts = np.bincount(a, minlength=c)
             norms = np.linalg.norm(sums, axis=1, keepdims=True)
-            cent = np.where(counts[:, None] > 0, sums / (norms + 1e-12), cent)
+            cent = np.divide(sums, norms + 1e-12, out=cent.copy(), where=norms > 0)
         a = np.argmax(z @ cent.T, axis=1)
         order = np.argsort(a, kind="stable").astype(
             np.int32 if n <= np.iinfo(np.int32).max else np.int64, copy=False)
         bounds = np.cumsum(np.bincount(a, minlength=c))[:-1]
-        self._cent, self._members = cent, np.split(order, bounds)
+        self._cent, self._members = cent.astype(self.dtype), np.split(order, bounds)
+        self._dirty = False
 
     # ------------------------------------------------------------------- read
     def read(self, query, *, details: bool = False):
         """o(q) = g * archive_answer + (1 - g) * F^T q, with soft gate g."""
         q = self._unit(query, self.key_dim)
-        fast = q @ self.state
+        with np.errstate(over="ignore", invalid="ignore"):
+            fast = q @ self.state
         out, info = fast.copy(), {"fast": fast, "similarity": float("nan"),
                                   "gate": 0.0, "candidates": 0,
                                   "archive_size": self._size}
@@ -292,10 +319,18 @@ class SummerDeltaAttentionPlus:
             m = min(self.top_m, len(idx))
             sel = np.argpartition(-sims, m - 1)[:m]
             s = sims[sel]
-            w = np.exp(self.softmax_scale * (s - s.max()))
+            if self.softmax_scale > float(np.finfo(s.dtype).max):
+                s = s.astype(np.result_type(s.dtype, np.asarray(self.softmax_scale).dtype, np.float64))
+            with np.errstate(over="ignore", under="ignore"):
+                w = np.exp(self.softmax_scale * (s - s.max()))
             w /= w.sum()
+            w = w.astype(self.dtype)
             chosen = idx[sel]
-            archive = w @ self._decode(self._vq[chosen], self._vs[chosen] if self.bits is not None else self._vs)
+            values = self._decode(self._vq[chosen], self._vs[chosen] if self.bits is not None else self._vs)
+            with np.errstate(over="ignore", invalid="ignore"):
+                archive = w @ values
+            if not np.isfinite(archive).all():
+                archive = _scaled_read(values, w)
             top = float(s.max())
             if not self.gated:
                 gate = 1.0
@@ -304,8 +339,18 @@ class SummerDeltaAttentionPlus:
                                                   / (2.0 * self.gate_temperature))))
             else:
                 gate = float(top >= self.threshold)
-            out = gate * archive + (1.0 - gate) * fast
+            if gate == 1.0:
+                out = archive
+            elif gate == 0.0:
+                out = fast
+            else:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    out = gate * archive + (1.0 - gate) * fast
+                if not np.isfinite(out).all():
+                    out = _scaled_read(self.state, q, archive, gate=gate)
             info.update(similarity=top, gate=gate, candidates=int(len(idx)))
+        if not np.isfinite(out).all():
+            out = _scaled_read(self.state, q)
         return (out, info) if details else out
 
     # --------------------------------------------------------------- accounting
@@ -317,6 +362,14 @@ class SummerDeltaAttentionPlus:
     def entry_bytes(key_dim: int, value_dim: int, bits: int | None,
                     dtype=np.float64, *, exact_identity: bool = True) -> float:
         """Logical payload: packed codes, two scales and identity metadata."""
+        key_dim = _integer_dimension(key_dim, "key_dim")
+        value_dim = _integer_dimension(value_dim, "value_dim")
+        if not np.issubdtype(np.dtype(dtype), np.floating):
+            raise ValueError("dtype must be floating")
+        if bits is not None:
+            bits = _integer_dimension(bits, "bits", 2)
+            if bits > 8:
+                raise ValueError("bits must be None or an integer in 2..8")
         if not isinstance(exact_identity, (bool, np.bool_)) or (bits is None and not exact_identity):
             raise ValueError("compact identity requires quantized bits")
         if bits is None:
@@ -361,7 +414,14 @@ class SummerDeltaAttentionPlus:
 
         Assumes the supplied clustering settings; not a process RAM estimate.
         """
+        key_dim = _integer_dimension(key_dim, "key_dim")
+        value_dim = _integer_dimension(value_dim, "value_dim")
+        probe = _integer_dimension(probe, "probe")
+        if n_clusters is not None:
+            n_clusters = _integer_dimension(n_clusters, "n_clusters")
         state = key_dim * value_dim * np.dtype(dtype).itemsize if use_state else 0
+        if not np.isfinite(budget_bytes) or budget_bytes < state:
+            raise ValueError("budget_bytes must be finite and cover the state payload")
         per = cls.entry_bytes(key_dim, value_dim, bits, dtype, exact_identity=exact_identity)
 
         def total(cap: int) -> float:

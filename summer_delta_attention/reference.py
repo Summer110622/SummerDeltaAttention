@@ -21,6 +21,13 @@ from __future__ import annotations
 import numpy as np
 
 
+def _integer_dimension(value, name, minimum=1):
+    if (isinstance(value, (bool, np.bool_)) or
+            not isinstance(value, (int, np.integer)) or value < minimum):
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    return int(value)
+
+
 def _matching_unit_slot(keys, key, tolerance):
     """Stable closest-key identity test on original (not quantized) unit keys.
 
@@ -32,7 +39,7 @@ def _matching_unit_slot(keys, key, tolerance):
     """
     if not len(keys):
         return None
-    margin = min(2.0, 8 * keys.shape[1] * np.finfo(keys.dtype).eps)
+    margin = min(2.0, 8 * keys.shape[1] * float(np.finfo(keys.dtype).eps))
     candidates = np.flatnonzero(keys @ key >= 1 - tolerance - margin)
     if not len(candidates):
         return None
@@ -45,6 +52,54 @@ def _matching_unit_slot(keys, key, tolerance):
     best = int(np.argmin(deficit))
     # A zero explicit tolerance still accepts numerically identical directions.
     return int(candidates[best]) if deficit[best] <= tolerance else None
+
+
+def _finite_delta_update(state, key, value, beta):
+    """Return a finite candidate; do not mutate state on failure.
+
+    Preserve ordinary arithmetic, then retry with per-column scaling only
+    when the ordinary formula overflows (e.g. max - (-max)).
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        candidate = state + beta * np.outer(key, value - key @ state)
+    if np.isfinite(candidate).all():
+        return candidate
+    calc = np.result_type(state.dtype, np.float64)
+    s = state.astype(calc)
+    k = key.astype(calc)
+    v = value.astype(calc)
+    scale = np.maximum(np.max(np.abs(s), axis=0), np.abs(v))
+    scale = np.where(scale == 0, 1, scale)
+    with np.errstate(over="ignore", invalid="ignore"):
+        z = s / scale
+        result = ((z + beta * np.outer(k, v / scale - k @ z)) * scale).astype(state.dtype)
+    if not np.isfinite(result).all():
+        raise ValueError("Delta update exceeds finite state range")
+    return result
+
+
+def _scaled_read(state, query, value=None, key=None, gate=None):
+    """Re-evaluate exceptional projections/corrections on scaled columns."""
+    calc = np.result_type(state.dtype, np.float64)
+    s = state.astype(calc)
+    q = query.astype(calc)
+    scale = np.max(np.abs(s), axis=0)
+    if value is not None:
+        v = value.astype(calc)
+        scale = np.maximum(scale, np.abs(v))
+    scale = np.where(scale == 0, 1, scale)
+    with np.errstate(over="ignore", invalid="ignore"):
+        z = s / scale
+        if gate is not None:
+            r = (1-gate) * (q @ z) + gate * (v / scale)
+        elif key is not None:
+            r = (q - key.astype(calc)) @ z + v / scale
+        else:
+            r = q @ z
+        result = (r * scale).astype(state.dtype)
+    if not np.isfinite(result).all():
+        raise ValueError("Read result exceeds finite output range")
+    return result
 
 
 class SummerDeltaAttention:
@@ -71,8 +126,9 @@ class SummerDeltaAttention:
     def __init__(self, key_dim: int, value_dim: int, *, capacity: int = 32,
                  beta: float = 0.05, threshold: float = 0.75,
                  seed: int = 0, dtype=np.float64, overwrite_tol: float = 1e-9):
-        if key_dim <= 0 or value_dim <= 0 or capacity < 0:
-            raise ValueError("Dimensions must be positive and capacity nonnegative")
+        key_dim = _integer_dimension(key_dim, "key_dim")
+        value_dim = _integer_dimension(value_dim, "value_dim")
+        capacity = _integer_dimension(capacity, "capacity", 0)
         if not (0 < beta <= 1) or not (-1 <= threshold <= 1):
             raise ValueError("Require 0 < beta <= 1 and -1 <= threshold <= 1")
         if not (0 <= overwrite_tol < 1):
@@ -81,6 +137,8 @@ class SummerDeltaAttention:
         self.capacity, self.beta, self.threshold = capacity, beta, threshold
         self.overwrite_tol = overwrite_tol
         self.dtype = np.dtype(dtype)
+        if not np.issubdtype(self.dtype, np.floating):
+            raise ValueError("dtype must be floating")
         self.state = np.zeros((key_dim, value_dim), dtype=self.dtype)
         # Preallocated archive: reads slice views instead of re-stacking lists.
         self._keys = np.zeros((capacity, key_dim), dtype=self.dtype)
@@ -99,8 +157,12 @@ class SummerDeltaAttention:
         if peak == 0:
             raise ValueError("Vector must have nonzero norm")
         # Rescale before taking the norm so huge finite entries cannot overflow.
-        x = x / peak
-        return x / np.linalg.norm(x)
+        calc = np.result_type(self.dtype, np.float32)
+        x = x.astype(calc) / calc.type(peak)
+        norm = np.linalg.norm(x)
+        if not np.isfinite(norm) or not norm > 0:
+            raise ValueError("Vector norm cannot be represented")
+        return (x / norm).astype(self.dtype)
 
     def _matching_slot(self, k: np.ndarray):
         return _matching_unit_slot(self._keys[:self._size], k, self.overwrite_tol)
@@ -111,8 +173,7 @@ class SummerDeltaAttention:
         v = np.asarray(value, dtype=self.dtype)
         if v.shape != (self.value_dim,) or not np.isfinite(v).all():
             raise ValueError("Value must be a finite vector of value_dim")
-        error = v - k @ self.state
-        self.state += self.beta * np.outer(k, error)
+        self.state[:] = _finite_delta_update(self.state, k, v, self.beta)
         self._seen += 1
         if self.capacity == 0:
             return
@@ -139,7 +200,8 @@ class SummerDeltaAttention:
         o(q) = F^T q + 1[cos(q,k*) >= tau] (v* - F^T k*).
         """
         q = self._unit(query, self.key_dim)
-        fast = q @ self.state
+        with np.errstate(over="ignore", invalid="ignore"):
+            fast = q @ self.state
         score, accepted = float("nan"), False
         out = fast.copy()
         if self._size:
@@ -149,7 +211,12 @@ class SummerDeltaAttention:
             score = float(scores[index])
             accepted = score >= self.threshold
             if accepted:
-                out += self._values[index] - keys[index] @ self.state
+                with np.errstate(over="ignore", invalid="ignore"):
+                    out += self._values[index] - keys[index] @ self.state
+                if not np.isfinite(out).all():
+                    out = _scaled_read(self.state, q, self._values[index], keys[index])
+        if not np.isfinite(out).all():
+            out = _scaled_read(self.state, q)
         if details:
             return out, {"fast": fast, "similarity": score,
                          "accepted": accepted, "archive_size": self._size}
@@ -198,7 +265,7 @@ class SummerDeltaAttention:
                     "archive_size": self._size}
         # A conservative roundoff band for unit-vector dot products. Decisions
         # in this band use the original scalar path, including its normalization.
-        tolerance = 8 * self.key_dim * np.finfo(self.dtype).eps
+        tolerance = 8 * self.key_dim * float(np.finfo(self.dtype).eps)
         for start in range(0, n, batch_size):
             stop = min(start + batch_size, n)
             x = queries[start:stop]
@@ -207,9 +274,12 @@ class SummerDeltaAttention:
             peak = np.max(np.abs(x), axis=1, keepdims=True)
             if (peak == 0).any():
                 raise ValueError("Vector must have nonzero norm")
-            q = x / peak
+            calc = np.result_type(self.dtype, np.float32)
+            q = x.astype(calc) / peak.astype(calc)
             q /= np.linalg.norm(q, axis=1, keepdims=True)
-            fast = q @ self.state
+            q = q.astype(self.dtype)
+            with np.errstate(over="ignore", invalid="ignore"):
+                fast = q @ self.state
             result = out[start:stop]
             result[:] = fast
             rows = np.arange(stop - start)
@@ -236,12 +306,14 @@ class SummerDeltaAttention:
                 accepted = best >= self.threshold
                 selected = indices[accepted]
                 if not prune_rejected or len(selected):
-                    result[accepted] += (self._values[selected] -
-                                         self._keys[selected] @ self.state)
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        result[accepted] += (self._values[selected] -
+                                             self._keys[selected] @ self.state)
                 ambiguous = ((best - second <= tolerance) |
                              (np.abs(best - self.threshold) <= tolerance))
                 if prune_rejected:
                     ambiguous &= best >= self.threshold - tolerance
+                ambiguous |= ~np.isfinite(result).all(axis=1)
                 for row in np.flatnonzero(ambiguous):
                     result[row], scalar = self.read(x[row], details=True)
                     fast[row] = scalar["fast"]
@@ -250,6 +322,9 @@ class SummerDeltaAttention:
                 if details:
                     info["similarity"][start:stop] = best
                     info["accepted"][start:stop] = accepted
+            else:
+                for row in np.flatnonzero(~np.isfinite(result).all(axis=1)):
+                    result[row] = self.read(x[row])
             if details:
                 info["fast"][start:stop] = fast
         return (out, info) if details else out

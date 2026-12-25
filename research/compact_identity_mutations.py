@@ -11,13 +11,13 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def main():
     s=(ROOT/'summer_delta_attention/plus.py').read_text()
-    state_update="        if self.use_state:\n            self.state += self.beta * np.outer(k, v - k @ self.state)\n"
+    state_update="        if self.use_state:\n            self.state[:] = _finite_delta_update(self.state, k, v, self.beta)\n"
     mutations={
         "encode_after_state":(s.replace("        if self.capacity:\n            # Validate/encode",
           state_update+"        if self.capacity:\n            # Validate/encode",1)
           .replace(state_update+"        self._seen += 1","        self._seen += 1",1),
           "test_encode_failure_after_key_encoding_is_atomic"),
-        "no_read_renormalization":(s.replace("return z / np.linalg.norm(z, axis=1, keepdims=True)","return z"),
+        "no_read_renormalization":(s.replace("return (z / norms).astype(self.dtype)","return z.astype(self.dtype)"),
                                   "test_read_normalization_rejects_scale_drift"),
         "no_cosine_clip":(s.replace("np.clip(self._decode_keys(idx) @ q, -1, 1)","self._decode_keys(idx) @ q"),
                           "test_cosine_clipping_is_independent_last_guard"),

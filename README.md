@@ -244,6 +244,33 @@ excludes temporary workspaces and Python/allocator overhead, not a peak-RSS
 measurement. See the [compact-mode report](research/audit_20261225_results/COMPACT.md)
 and reproducible benchmark `research/compact_identity_benchmark.py`.
 
+### Independent adversarial numerical follow-up (unreleased)
+
+The independent check of the compact-mode head identified five additional
+counterexamples: opposite maximum finite writes, extended-precision fingerprint
+collapse, FP16 empty/zero-norm clusters, high-dimensional FP16 key normalization,
+and budgets smaller than the mandatory state. These are repaired in the
+follow-up with regression tests.
+
+- Delta writes are staged and retry with per-column scaling if the ordinary
+  expression overflows. An unrepresentable update raises before modifying
+  state, archive or reservoir counters. Exceptional read results are scaled
+  or rejected explicitly; a fully accepted archive answer does not multiply
+  a non-finite fast projection by zero. The raw `fast` diagnostic can still be
+  non-finite when that unused projection itself is unrepresentable.
+- Inputs are validated before allocation/use; FP16 normalization and index
+  accumulation promote precision. Empty/zero-direction cluster sums retain
+  their previous finite centroid; unsuccessful index builds remain dirty.
+- Compact fingerprints preserve extended input precision until normalization;
+  the original approximation contract and measured float32 rounding misses
+  still apply. Impossible logical budgets raise rather than return a capacity
+  whose fixed state exceeds the budget.
+
+The compact-mode speed figures above were measured on the preceding head, not
+a speed promise for these extra finite-state checks. See
+[the independent audit follow-up](research/audit_20261225_results/ADVERSARIAL.md)
+for the rechecked retrieval numbers and reproducible tests.
+
 ## How to read the results (added after adversarial review)
 
 - **The headline gap is mostly archive size.** Indexed-KV error is about `1 − hit rate`. The fast delta state improves misses by only ~5% and is barely better than the zero predictor (0.930 vs 0.979 MSE). Paired difference of SDA over indexed KV: **+0.0241 [0.0217, 0.0265]** at n=512, but **+0.0019 [−0.0011, 0.0050]** at n=2048 (indistinguishable from zero).
