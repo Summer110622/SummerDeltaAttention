@@ -1,0 +1,17 @@
+{
+  "encode_after_state": {
+    "detected": true,
+    "exit_code": 1,
+    "test": "test_encode_failure_after_key_encoding_is_atomic"
+  },
+  "no_read_renormalization": {
+    "detected": true,
+    "exit_code": 1,
+    "test": "test_read_normalization_rejects_scale_drift"
+  },
+  "no_cosine_clip": {
+    "detected": true,
+    "exit_code": 1,
+    "test": "test_cosine_clipping_is_independent_last_guard"
+  }
+}

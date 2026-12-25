@@ -6,7 +6,9 @@ independent, individually switchable pieces:
 
 * **Quantized archive** (``bits``): keys and values are stored as signed integer
   codes with one floating-point scale per vector. Original normalized keys
-  are retained for reliable overwrite identity, and counted in the payload. For ``bits < 8`` the codes are held in an int8 array for
+  are retained by default for reliable overwrite identity. An opt-in
+  approximate 64-bit fingerprint mode uses much less identity metadata.
+  Both modes count identity storage in the payload. For ``bits < 8`` the codes are held in an int8 array for
   simplicity; ``bytes_of_state_and_archive`` accounts them as *packed* bits.
 * **Clustered read** (``probe``, ``n_clusters``): archived keys are grouped by
   spherical k-means and a query scans only the ``probe`` nearest clusters.
@@ -27,6 +29,8 @@ KV-archive baseline. The benchmark does not isolate an advantage due to the
 delta state or gate. The packed payload is not allocated NumPy memory.
 """
 from __future__ import annotations
+
+import hashlib
 
 import numpy as np
 
@@ -59,6 +63,14 @@ class SummerDeltaAttentionPlus:
     seed: Seed for reservoir sampling and k-means initialisation.
     dtype: Floating type of the fast state and of dequantized values.
     overwrite_tol: Stable cosine-deficit tolerance on original keys (latest wins).
+        Only the default is accepted in compact mode, which has discrete identity.
+    exact_identity: True (default) retains original normalized keys and uses
+        the continuous overwrite tolerance. False with quantized storage uses
+        a 64-bit BLAKE2b fingerprint of six-decimal normalized components and
+        verifies matching quantized codes. This approximate mode can miss
+        rewrites at rounding/quantization boundaries and cannot guarantee
+        collision-free matching. For bits=None, keys are already retained
+        exactly and this flag must remain True.
     """
 
     _KMEANS_ITERS = 8
@@ -69,7 +81,8 @@ class SummerDeltaAttentionPlus:
                  gate_temperature: float = 0.05, gated: bool = True,
                  use_state: bool = True, top_m: int = 8, probe: int = 4,
                  n_clusters: int | None = None, softmax_scale: float = 32.0,
-                 seed: int = 0, dtype=np.float64, overwrite_tol: float = 1e-9):
+                 seed: int = 0, dtype=np.float64, overwrite_tol: float = 1e-9,
+                 exact_identity: bool = True):
         if key_dim <= 0 or value_dim <= 0 or capacity < 0:
             raise ValueError("Dimensions must be positive and capacity nonnegative")
         if bits is not None and not (isinstance(bits, int) and 2 <= bits <= 8):
@@ -91,6 +104,11 @@ class SummerDeltaAttentionPlus:
         if not (0 <= overwrite_tol < 1):
             raise ValueError("Require 0 <= overwrite_tol < 1")
         self.overwrite_tol = overwrite_tol
+        if not isinstance(exact_identity, (bool, np.bool_)):
+            raise ValueError("exact_identity must be boolean")
+        if not exact_identity and (bits is None or overwrite_tol != 1e-9):
+            raise ValueError("compact identity requires quantized bits and default overwrite_tol")
+        self.exact_identity = bool(exact_identity)
         self._scale_dtype = np.dtype(np.result_type(self.dtype, np.float32))
         self.state = np.zeros((key_dim, value_dim), dtype=self.dtype)
         code_dtype = np.int8 if bits is not None else self.dtype
@@ -100,8 +118,9 @@ class SummerDeltaAttentionPlus:
         self._vs = np.ones(capacity if bits is not None else 0, dtype=self._scale_dtype)
         # Do not use lossy compressed keys for identity matching: distinct
         # inputs can quantize to identical codes. Count this metadata explicitly.
-        self._identity = self._kq if bits is None else np.zeros(
-            (capacity, key_dim), dtype=self.dtype)
+        self._identity = (self._kq if bits is None else
+                          np.zeros((capacity, key_dim), dtype=self.dtype)
+                          if self.exact_identity else np.zeros(capacity, dtype=np.uint64))
         self._size = 0
         self._seen = 0
         self._rng = np.random.default_rng(seed)
@@ -161,6 +180,31 @@ class SummerDeltaAttentionPlus:
         # quantized direction need not match the original direction exactly.
         return z / np.linalg.norm(z, axis=1, keepdims=True)
 
+    @staticmethod
+    def _fingerprint(key: np.ndarray) -> np.uint64:
+        # Quantize the original normalized direction, not the archive codes.
+        # Little-endian signed integers canonicalize +/-0 and byte order.
+        # Compute fingerprint from the input in FP64, independently of the
+        # archive/state dtype; normalizing in FP32 amplifies scale roundoff
+        # at hash bin boundaries. Input validity is checked by write().
+        key = np.asarray(key, dtype=np.float64)
+        key = key / np.max(np.abs(key))
+        key = key / np.linalg.norm(key)
+        canonical = np.rint(key * 1_000_000).astype("<i4")
+        digest = hashlib.blake2b(canonical.tobytes(), digest_size=8).digest()
+        return np.uint64(int.from_bytes(digest, "little"))
+
+    def _overwrite_slot(self, key, codes, fingerprint):
+        if self.exact_identity:
+            return _matching_unit_slot(self._identity[:self._size], key, self.overwrite_tol)
+        # Scan eight-byte metadata, not a full precision key matrix. No
+        # unaccounted Python dictionary. Equal codes are a conservative guard
+        # against a fingerprint collision or changed quantization direction.
+        for slot in np.flatnonzero(self._identity[:self._size] == fingerprint):
+            if np.array_equal(self._kq[slot], codes):
+                return int(slot)
+        return None
+
     # ------------------------------------------------------------------ write
     def write(self, key, value) -> None:
         """Process one token: update the fast state and maybe archive the pair."""
@@ -169,7 +213,8 @@ class SummerDeltaAttentionPlus:
         if v.shape != (self.value_dim,) or not np.isfinite(v).all():
             raise ValueError("Value must be a finite vector of value_dim")
         if self.capacity:
-            # Validate/encode before mutating either state or archive.
+            # Validate/encode/fingerprint before mutating either state or archive.
+            fingerprint = None if self.exact_identity else self._fingerprint(key)
             k_code, k_scale = self._encode(k)
             v_code, v_scale = self._encode(v)
             if self.bits is not None:
@@ -182,7 +227,7 @@ class SummerDeltaAttentionPlus:
         self._seen += 1
         if self.capacity == 0:
             return
-        slot = _matching_unit_slot(self._identity[:self._size], k, self.overwrite_tol)
+        slot = self._overwrite_slot(k, k_code, fingerprint)
         if slot is None:
             if self._size < self.capacity:
                 slot = self._size
@@ -192,7 +237,7 @@ class SummerDeltaAttentionPlus:
                 if j >= self.capacity:
                     return
                 slot = j
-        self._identity[slot] = k
+        self._identity[slot] = k if self.exact_identity else fingerprint
         self._kq[slot] = k_code
         self._vq[slot] = v_code
         if self.bits is not None:
@@ -270,20 +315,23 @@ class SummerDeltaAttentionPlus:
 
     @staticmethod
     def entry_bytes(key_dim: int, value_dim: int, bits: int | None,
-                    dtype=np.float64) -> float:
-        """Logical payload: packed codes, two scales and original identity key."""
+                    dtype=np.float64, *, exact_identity: bool = True) -> float:
+        """Logical payload: packed codes, two scales and identity metadata."""
+        if not isinstance(exact_identity, (bool, np.bool_)) or (bits is None and not exact_identity):
+            raise ValueError("compact identity requires quantized bits")
         if bits is None:
             return (key_dim + value_dim) * np.dtype(dtype).itemsize
         scale_bytes = np.dtype(np.result_type(dtype, np.float32)).itemsize
         return ((key_dim + value_dim) * bits / 8 + 2 * scale_bytes
-                + key_dim * np.dtype(dtype).itemsize)
+                + (key_dim * np.dtype(dtype).itemsize if exact_identity else 8))
 
     @property
     def bytes_of_state_and_archive(self) -> float:
         """Logical occupied payload (packed codes, scales, identity keys); excludes index."""
         state = self.key_dim * self.value_dim * self.dtype.itemsize if self.use_state else 0
         return state + self._size * self.entry_bytes(
-            self.key_dim, self.value_dim, self.bits, self.dtype)
+            self.key_dim, self.value_dim, self.bits, self.dtype,
+            exact_identity=self.exact_identity)
 
     @property
     def bytes_of_index(self) -> int:
@@ -308,13 +356,13 @@ class SummerDeltaAttentionPlus:
     def capacity_for_budget(cls, budget_bytes: float, key_dim: int, value_dim: int, *,
                             bits: int | None = 8, use_state: bool = True,
                             dtype=np.float64, probe: int = 4,
-                            n_clusters: int | None = None) -> int:
+                            n_clusters: int | None = None, exact_identity: bool = True) -> int:
         """Largest capacity fitting logical packed payload + matching index.
 
         Assumes the supplied clustering settings; not a process RAM estimate.
         """
         state = key_dim * value_dim * np.dtype(dtype).itemsize if use_state else 0
-        per = cls.entry_bytes(key_dim, value_dim, bits, dtype)
+        per = cls.entry_bytes(key_dim, value_dim, bits, dtype, exact_identity=exact_identity)
 
         def total(cap: int) -> float:
             c = min(n_clusters or max(1, int(cap ** 0.5)), cap)

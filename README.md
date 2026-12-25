@@ -199,6 +199,51 @@ How to read this (please do not over-claim):
 - Synthetic i.i.d.-style recall only (64 topic clusters, no recency, overwrites or distractors); not a language-model benchmark. No trained KDA/Kimi Linear is involved.
 - Reads rebuild the k-means index lazily after writes, so write-heavy interleaved workloads pay that cost; no latency claim is made.
 
+### Optional compact identity (unreleased)
+
+```python
+cap = Plus.capacity_for_budget(272 * 1024, 64, 64, bits=4,
+                               dtype="float32", exact_identity=False)
+sda_compact = Plus(64, 64, capacity=cap, bits=4, dtype="float32",
+                   exact_identity=False)
+```
+
+The default `exact_identity=True` preserves continuous, full-precision
+overwrite matching. `exact_identity=False` is an explicit **approximate**
+option for quantized archives: an eight-byte BLAKE2b fingerprint of the original
+direction (FP64 normalization, six-decimal component rounding), with a matching
+quantized-code guard. It uses a vectorized scan of uint64 fingerprints rather
+than an unaccounted Python dictionary. Identical signed-zero/literal rewrites
+are covered by tests; rounding and quantization boundaries may miss scaled or
+near-identical rewrites, and fingerprint collisions are not impossible. It does
+not implement the continuous `overwrite_tol` contract; non-default tolerances
+and `bits=None` are rejected in compact mode.
+
+**Budget migration notice:** for d_key=d_value=64, float32 int4, the historical
+68-byte estimate was incomplete. The corrected exact payload is 328 bytes per
+entry; compact is 80 bytes (excluding state/index). Existing capacity values
+remain valid, but recompute a budget-derived capacity with the chosen mode.
+For int4, N=16,384, sigma=.3, seeds 0/1 × 128 queries (synthetic):
+
+| Budget basis | KiB | Exact retained entries | Compact retained entries | Exact top-1 | Compact top-1 |
+|---|---:|---:|---:|---:|---:|
+| logical packed payload | 272 | 768 | 2956 | 17/256 | 41/256 |
+| logical packed payload | 2064 | 6255 | 16384 | 97/256 | 256/256 |
+| allocated persistent arrays | 272 | 645 | 1700 | 17/256 | 24/256 |
+| allocated persistent arrays | 2064 | 5249 | 13965 | 96/256 | 219/256 |
+
+All correct queries had retained targets. At fixed capacity 6255, 16,384
+writes took median 2.328s exact vs 1.592s compact (three CPU runs); at capacity
+768 compact was slightly slower. Fresh scale-rewrite tests with float32 inputs
+found 86/600 compact misses versus 0/600 exact; float64 inputs had 0/600 misses
+in both. This is why exact remains the default.
+
+The NumPy reference still stores int4 codes as int8, so compare measured
+`allocated_array_bytes` as well as logical packed payload. This property
+excludes temporary workspaces and Python/allocator overhead, not a peak-RSS
+measurement. See the [compact-mode report](research/audit_20261225_results/COMPACT.md)
+and reproducible benchmark `research/compact_identity_benchmark.py`.
+
 ## How to read the results (added after adversarial review)
 
 - **The headline gap is mostly archive size.** Indexed-KV error is about `1 − hit rate`. The fast delta state improves misses by only ~5% and is barely better than the zero predictor (0.930 vs 0.979 MSE). Paired difference of SDA over indexed KV: **+0.0241 [0.0217, 0.0265]** at n=512, but **+0.0019 [−0.0011, 0.0050]** at n=2048 (indistinguishable from zero).
