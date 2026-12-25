@@ -1,0 +1,42 @@
+     N sigma   KiB  method                           top1  used KiB  archived
+  4096   0.3   272  SDA original (float32)          0.109     272.0       512
+  4096   0.3   272  SDA+ int8                       0.461     271.9      1848
+  4096   0.3   272  SDA+ int4                       0.797     272.0      3434
+  4096   0.3   272  SDA+ int4, no state             0.836     272.0      3655
+  4096   0.3   272  SDA+ int4, no state, no gate    0.836     272.0      3655
+  4096   0.3  2064  SDA original (float32)          1.000    2064.0      4096
+  4096   0.3  2064  SDA+ int8                       1.000     576.0      4096
+  4096   0.3  2064  SDA+ int4                       1.000     320.0      4096
+  4096   0.3  2064  SDA+ int4, no state             1.000     304.0      4096
+  4096   0.3  2064  SDA+ int4, no state, no gate    1.000     304.0      4096
+  4096   1.0   272  SDA original (float32)          0.004     272.0       512
+  4096   1.0   272  SDA+ int8                       0.453     271.9      1848
+  4096   1.0   272  SDA+ int4                       0.797     272.0      3434
+  4096   1.0   272  SDA+ int4, no state             0.824     272.0      3655
+  4096   1.0   272  SDA+ int4, no state, no gate    0.824     272.0      3655
+  4096   1.0  2064  SDA original (float32)          0.137    2064.0      4096
+  4096   1.0  2064  SDA+ int8                       0.996     576.0      4096
+  4096   1.0  2064  SDA+ int4                       0.996     320.0      4096
+  4096   1.0  2064  SDA+ int4, no state             0.996     304.0      4096
+  4096   1.0  2064  SDA+ int4, no state, no gate    0.996     304.0      4096
+ 16384   0.3   272  SDA original (float32)          0.043     272.0       512
+ 16384   0.3   272  SDA+ int8                       0.109     271.9      1848
+ 16384   0.3   272  SDA+ int4                       0.246     272.0      3434
+ 16384   0.3   272  SDA+ int4, no state             0.238     272.0      3655
+ 16384   0.3   272  SDA+ int4, no state, no gate    0.238     272.0      3655
+ 16384   0.3  2064  SDA original (float32)          0.223    2064.0      4096
+ 16384   0.3  2064  SDA+ int8                       0.922    2063.9     15188
+ 16384   0.3  2064  SDA+ int4                       1.000    1200.0     16384
+ 16384   0.3  2064  SDA+ int4, no state             1.000    1184.0     16384
+ 16384   0.3  2064  SDA+ int4, no state, no gate    1.000    1184.0     16384
+ 16384   1.0   272  SDA original (float32)          0.020     272.0       512
+ 16384   1.0   272  SDA+ int8                       0.105     271.9      1848
+ 16384   1.0   272  SDA+ int4                       0.242     272.0      3434
+ 16384   1.0   272  SDA+ int4, no state             0.230     272.0      3655
+ 16384   1.0   272  SDA+ int4, no state, no gate    0.230     272.0      3655
+ 16384   1.0  2064  SDA original (float32)          0.043    2064.0      4096
+ 16384   1.0  2064  SDA+ int8                       0.918    2063.9     15188
+ 16384   1.0  2064  SDA+ int4                       0.980    1200.0     16384
+ 16384   1.0  2064  SDA+ int4, no state             0.980    1184.0     16384
+ 16384   1.0  2064  SDA+ int4, no state, no gate    0.980    1184.0     16384
+[done in 49s]

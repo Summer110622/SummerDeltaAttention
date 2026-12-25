@@ -5,8 +5,8 @@ same no-decay delta-rule fast state and bounded reservoir archive, and adds four
 independent, individually switchable pieces:
 
 * **Quantized archive** (``bits``): keys and values are stored as signed integer
-  codes with one float16 scale per vector, so a fixed byte budget holds more
-  original KV pairs. For ``bits < 8`` the codes are held in an int8 array for
+  codes with one floating-point scale per vector. Original normalized keys
+  are retained for reliable overwrite identity, and counted in the payload. For ``bits < 8`` the codes are held in an int8 array for
   simplicity; ``bytes_of_state_and_archive`` accounts them as *packed* bits.
 * **Clustered read** (``probe``, ``n_clusters``): archived keys are grouped by
   spherical k-means and a query scans only the ``probe`` nearest clusters.
@@ -20,15 +20,17 @@ independent, individually switchable pieces:
 
 Honest scope note
 -----------------
-In the equal-memory synthetic benchmark (``research/plus_equal_memory.py``) the gain
-comes from *capacity* (more archived pairs per byte). Setting ``use_state=False`` and
-``gated=False`` gives a plain quantized, clustered KV-archive baseline, which scored
-about the same as the full variant there. Read the results as "more retained KV per
-byte", not as evidence that the delta state or the gate helps.
+In the equal-logical-payload synthetic benchmark
+(``research/plus_equal_memory.py``) capacity differs across methods.
+Setting ``use_state=False`` and ``gated=False`` gives a plain quantized, clustered
+KV-archive baseline. The benchmark does not isolate an advantage due to the
+delta state or gate. The packed payload is not allocated NumPy memory.
 """
 from __future__ import annotations
 
 import numpy as np
+
+from .reference import _matching_unit_slot
 
 
 def _qmax(bits: int) -> int:
@@ -56,6 +58,7 @@ class SummerDeltaAttentionPlus:
     softmax_scale: Inverse temperature of the top-m softmax.
     seed: Seed for reservoir sampling and k-means initialisation.
     dtype: Floating type of the fast state and of dequantized values.
+    overwrite_tol: Stable cosine-deficit tolerance on original keys (latest wins).
     """
 
     _KMEANS_ITERS = 8
@@ -66,7 +69,7 @@ class SummerDeltaAttentionPlus:
                  gate_temperature: float = 0.05, gated: bool = True,
                  use_state: bool = True, top_m: int = 8, probe: int = 4,
                  n_clusters: int | None = None, softmax_scale: float = 32.0,
-                 seed: int = 0, dtype=np.float64):
+                 seed: int = 0, dtype=np.float64, overwrite_tol: float = 1e-9):
         if key_dim <= 0 or value_dim <= 0 or capacity < 0:
             raise ValueError("Dimensions must be positive and capacity nonnegative")
         if bits is not None and not (isinstance(bits, int) and 2 <= bits <= 8):
@@ -83,17 +86,26 @@ class SummerDeltaAttentionPlus:
         self.top_m, self.probe, self.n_clusters = top_m, probe, n_clusters
         self.softmax_scale = softmax_scale
         self.dtype = np.dtype(dtype)
+        if not np.issubdtype(self.dtype, np.floating):
+            raise ValueError("dtype must be floating")
+        if not (0 <= overwrite_tol < 1):
+            raise ValueError("Require 0 <= overwrite_tol < 1")
+        self.overwrite_tol = overwrite_tol
+        self._scale_dtype = np.dtype(np.result_type(self.dtype, np.float32))
         self.state = np.zeros((key_dim, value_dim), dtype=self.dtype)
         code_dtype = np.int8 if bits is not None else self.dtype
         self._kq = np.zeros((capacity, key_dim), dtype=code_dtype)
         self._vq = np.zeros((capacity, value_dim), dtype=code_dtype)
-        self._ks = np.ones(capacity, dtype=np.float16)
-        self._vs = np.ones(capacity, dtype=np.float16)
-        self._slot_key: list[bytes | None] = [None] * capacity
-        self._slot_of: dict[bytes, int] = {}
+        self._ks = np.ones(capacity if bits is not None else 0, dtype=self._scale_dtype)
+        self._vs = np.ones(capacity if bits is not None else 0, dtype=self._scale_dtype)
+        # Do not use lossy compressed keys for identity matching: distinct
+        # inputs can quantize to identical codes. Count this metadata explicitly.
+        self._identity = self._kq if bits is None else np.zeros(
+            (capacity, key_dim), dtype=self.dtype)
         self._size = 0
         self._seen = 0
         self._rng = np.random.default_rng(seed)
+        self._index_rng_seed = seed
         self._dirty = True
         self._cent: np.ndarray | None = None
         self._members: list[np.ndarray] = []
@@ -113,16 +125,41 @@ class SummerDeltaAttentionPlus:
 
     def _encode(self, x: np.ndarray):
         if self.bits is None:
-            return x.astype(self.dtype, copy=True), np.float16(1.0)
+            return x.astype(self.dtype, copy=True), None
         qmax = _qmax(self.bits)
-        scale = np.float16(max(float(np.max(np.abs(x))) / qmax, 6.2e-5))
-        codes = np.clip(np.rint(x / float(scale)), -qmax, qmax).astype(np.int8)
+        calc = np.result_type(self.dtype, np.float64)
+        x = x.astype(calc)
+        peak = np.max(np.abs(x))
+        scale_type = self._scale_dtype.type
+        if peak == 0:
+            return np.zeros_like(x, dtype=np.int8), scale_type(1)
+        # Use at least FP32 scales, including subnormals. Round down at the
+        # extreme upper boundary to keep dequantized codes finite.
+        tiny = np.nextafter(scale_type(0), scale_type(1))
+        raw = peak / qmax
+        scale = scale_type(max(raw, tiny))
+        if not np.isfinite(scale):
+            raise ValueError("Value exceeds quantization scale range")
+        limit = np.finfo(self.dtype).max / calc.type(qmax)
+        if scale >= limit:
+            # A division rounded to the last representable number can still
+            # overflow when multiplied back by qmax.
+            scale = np.nextafter(scale, scale_type(0))
+        if not scale > 0:
+            raise ValueError("Value exceeds quantization scale range")
+        codes = np.clip(np.rint(x / scale), -qmax, qmax).astype(np.int8)
         return codes, scale
 
     def _decode(self, codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
         if self.bits is None:
             return codes.astype(self.dtype)
-        return codes.astype(self.dtype) * scales.astype(self.dtype)[..., None]
+        return (codes.astype(self._scale_dtype) * scales[..., None]).astype(self.dtype)
+
+    def _decode_keys(self, idx) -> np.ndarray:
+        z = self._decode(self._kq[idx], self._ks[idx] if self.bits is not None else self._ks)
+        # Normalization also removes the residual scale rounding error. A
+        # quantized direction need not match the original direction exactly.
+        return z / np.linalg.norm(z, axis=1, keepdims=True)
 
     # ------------------------------------------------------------------ write
     def write(self, key, value) -> None:
@@ -131,13 +168,21 @@ class SummerDeltaAttentionPlus:
         v = np.asarray(value, dtype=self.dtype)
         if v.shape != (self.value_dim,) or not np.isfinite(v).all():
             raise ValueError("Value must be a finite vector of value_dim")
+        if self.capacity:
+            # Validate/encode before mutating either state or archive.
+            k_code, k_scale = self._encode(k)
+            v_code, v_scale = self._encode(v)
+            if self.bits is not None:
+                k_scale = self._scale_dtype.type(
+                    1 / np.linalg.norm(k_code.astype(np.float64)))
+                if not np.isfinite(self._decode(v_code, np.asarray(v_scale))).all():
+                    raise ValueError("Quantized value cannot be decoded finitely")
         if self.use_state:
             self.state += self.beta * np.outer(k, v - k @ self.state)
         self._seen += 1
         if self.capacity == 0:
             return
-        kb = k.tobytes()
-        slot = self._slot_of.get(kb)  # exact rewrite of an archived key: latest wins
+        slot = _matching_unit_slot(self._identity[:self._size], k, self.overwrite_tol)
         if slot is None:
             if self._size < self.capacity:
                 slot = self._size
@@ -147,11 +192,11 @@ class SummerDeltaAttentionPlus:
                 if j >= self.capacity:
                     return
                 slot = j
-                del self._slot_of[self._slot_key[slot]]
-            self._slot_key[slot] = kb
-            self._slot_of[kb] = slot
-        self._kq[slot], self._ks[slot] = self._encode(k)
-        self._vq[slot], self._vs[slot] = self._encode(v)
+        self._identity[slot] = k
+        self._kq[slot] = k_code
+        self._vq[slot] = v_code
+        if self.bits is not None:
+            self._ks[slot], self._vs[slot] = k_scale, v_scale
         self._dirty = True
 
     # ------------------------------------------------------------------ index
@@ -160,13 +205,13 @@ class SummerDeltaAttentionPlus:
             return
         self._dirty = False
         n = self._size
-        c = self.n_clusters or max(1, int(n ** 0.5))
+        c = min(self.n_clusters or max(1, int(n ** 0.5)), n)
         if n < self._MIN_INDEXED or c <= 1 or c <= self.probe:
             self._cent, self._members = None, []
             return
-        z = self._decode(self._kq[:n], self._ks[:n])
-        z /= np.linalg.norm(z, axis=1, keepdims=True) + 1e-12
-        cent = z[self._rng.choice(n, c, replace=False)].copy()
+        z = self._decode_keys(slice(0, n))
+        index_rng = np.random.default_rng(self._index_rng_seed)
+        cent = z[index_rng.choice(n, c, replace=False)].copy()
         for _ in range(self._KMEANS_ITERS):
             a = np.argmax(z @ cent.T, axis=1)
             sums = np.zeros_like(cent)
@@ -175,7 +220,8 @@ class SummerDeltaAttentionPlus:
             norms = np.linalg.norm(sums, axis=1, keepdims=True)
             cent = np.where(counts[:, None] > 0, sums / (norms + 1e-12), cent)
         a = np.argmax(z @ cent.T, axis=1)
-        order = np.argsort(a, kind="stable")
+        order = np.argsort(a, kind="stable").astype(
+            np.int32 if n <= np.iinfo(np.int32).max else np.int64, copy=False)
         bounds = np.cumsum(np.bincount(a, minlength=c))[:-1]
         self._cent, self._members = cent, np.split(order, bounds)
 
@@ -197,14 +243,14 @@ class SummerDeltaAttentionPlus:
                 idx = np.concatenate([self._members[i] for i in near])
                 if len(idx) == 0:
                     idx = np.arange(self._size)
-            sims = self._decode(self._kq[idx], self._ks[idx]) @ q
+            sims = np.clip(self._decode_keys(idx) @ q, -1, 1)
             m = min(self.top_m, len(idx))
             sel = np.argpartition(-sims, m - 1)[:m]
             s = sims[sel]
             w = np.exp(self.softmax_scale * (s - s.max()))
             w /= w.sum()
             chosen = idx[sel]
-            archive = w @ self._decode(self._vq[chosen], self._vs[chosen])
+            archive = w @ self._decode(self._vq[chosen], self._vs[chosen] if self.bits is not None else self._vs)
             top = float(s.max())
             if not self.gated:
                 gate = 1.0
@@ -225,39 +271,57 @@ class SummerDeltaAttentionPlus:
     @staticmethod
     def entry_bytes(key_dim: int, value_dim: int, bits: int | None,
                     dtype=np.float64) -> float:
-        """Payload bytes of one archived pair (codes packed to ``bits`` + 2 fp16 scales)."""
+        """Logical payload: packed codes, two scales and original identity key."""
         if bits is None:
             return (key_dim + value_dim) * np.dtype(dtype).itemsize
-        return (key_dim + value_dim) * bits / 8 + 4
+        scale_bytes = np.dtype(np.result_type(dtype, np.float32)).itemsize
+        return ((key_dim + value_dim) * bits / 8 + 2 * scale_bytes
+                + key_dim * np.dtype(dtype).itemsize)
 
     @property
     def bytes_of_state_and_archive(self) -> float:
-        """Payload only: state + packed archive codes + scales. Excludes the index."""
+        """Logical occupied payload (packed codes, scales, identity keys); excludes index."""
         state = self.key_dim * self.value_dim * self.dtype.itemsize if self.use_state else 0
         return state + self._size * self.entry_bytes(
             self.key_dim, self.value_dim, self.bits, self.dtype)
 
     @property
     def bytes_of_index(self) -> int:
-        """float32 centroids plus int32 member ids of the current cluster index."""
+        """Actual centroid and member-ID array payload of the current index."""
         self._ensure_index()
         if self._cent is None:
             return 0
-        return len(self._cent) * self.key_dim * 4 + self._size * 4
+        return self._cent.nbytes + sum(member.nbytes for member in self._members)
+
+    @property
+    def allocated_array_bytes(self) -> int:
+        """Allocated persistent NumPy arrays, including spare slots and unpacked codes.
+
+        Excludes the Python objects, allocator overhead and temporary workspaces.
+        """
+        arrays = (self.state, self._kq, self._vq, self._ks, self._vs)
+        return (sum(a.nbytes for a in arrays) +
+                (self._identity.nbytes if self.bits is not None else 0) +
+                self.bytes_of_index)
 
     @classmethod
     def capacity_for_budget(cls, budget_bytes: float, key_dim: int, value_dim: int, *,
                             bits: int | None = 8, use_state: bool = True,
-                            dtype=np.float64) -> int:
-        """Largest ``capacity`` whose payload + index fits in ``budget_bytes``."""
+                            dtype=np.float64, probe: int = 4,
+                            n_clusters: int | None = None) -> int:
+        """Largest capacity fitting logical packed payload + matching index.
+
+        Assumes the supplied clustering settings; not a process RAM estimate.
+        """
         state = key_dim * value_dim * np.dtype(dtype).itemsize if use_state else 0
         per = cls.entry_bytes(key_dim, value_dim, bits, dtype)
 
         def total(cap: int) -> float:
-            if cap < cls._MIN_INDEXED:
+            c = min(n_clusters or max(1, int(cap ** 0.5)), cap)
+            if cap < cls._MIN_INDEXED or c <= probe or c <= 1:
                 return state + cap * per
-            c = max(1, int(cap ** 0.5))
-            return state + cap * per + c * key_dim * 4 + cap * 4
+            id_bytes = 4 if cap <= np.iinfo(np.int32).max else 8
+            return state + cap * per + c * key_dim * np.dtype(dtype).itemsize + cap * id_bytes
 
         lo, hi = 0, int(max(budget_bytes - state, 0) // per) + 1
         while lo < hi:

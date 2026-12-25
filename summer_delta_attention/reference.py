@@ -21,6 +21,32 @@ from __future__ import annotations
 import numpy as np
 
 
+def _matching_unit_slot(keys, key, tolerance):
+    """Stable closest-key identity test on original (not quantized) unit keys.
+
+    A dot product is only a cheap conservative filter. Near 1, its rounded
+    value cannot reliably distinguish identical directions from nearby ones.
+    Squared chord distance / 2 gives the equivalent cosine deficit without
+    cancellation. Normalize the candidates again in extended calculation
+    precision to remove storage-normalization roundoff.
+    """
+    if not len(keys):
+        return None
+    margin = min(2.0, 8 * keys.shape[1] * np.finfo(keys.dtype).eps)
+    candidates = np.flatnonzero(keys @ key >= 1 - tolerance - margin)
+    if not len(candidates):
+        return None
+    calc = np.result_type(keys.dtype, np.float64)
+    z = keys[candidates].astype(calc)
+    q = key.astype(calc)
+    z /= np.linalg.norm(z, axis=1, keepdims=True)
+    q /= np.linalg.norm(q)
+    deficit = np.sum((z - q) ** 2, axis=1) / 2
+    best = int(np.argmin(deficit))
+    # A zero explicit tolerance still accepts numerically identical directions.
+    return int(candidates[best]) if deficit[best] <= tolerance else None
+
+
 class SummerDeltaAttention:
     """No-decay delta-rule fast weights plus gated indexed KV correction.
 
@@ -32,10 +58,14 @@ class SummerDeltaAttention:
     threshold: Cosine-similarity gate threshold in [-1, 1].
     seed: Seed for reservoir sampling. The stream's *fast state* is always
           updated; archived pairs are a fixed-size sample of the stream
-          (uniform over writes whose key is not already archived).
+          using a write-position counter. Rewrites of retained keys overwrite
+          their slot without sampling but still advance the counter; hence the
+          archive is not a uniform sample of unique keys or all positions when
+          rewrites occur.
     dtype: NumPy floating type (float64 used for numerical reproducibility).
     overwrite_tol: A written key whose cosine with an archived key is at least
           ``1 - overwrite_tol`` replaces that slot's value (latest write wins).
+          The equivalent squared chord distance is evaluated stably.
     """
 
     def __init__(self, key_dim: int, value_dim: int, *, capacity: int = 32,
@@ -73,11 +103,7 @@ class SummerDeltaAttention:
         return x / np.linalg.norm(x)
 
     def _matching_slot(self, k: np.ndarray):
-        if self._size == 0:
-            return None
-        scores = self._keys[:self._size] @ k
-        slot = int(np.argmax(scores))
-        return slot if scores[slot] >= 1.0 - self.overwrite_tol else None
+        return _matching_unit_slot(self._keys[:self._size], k, self.overwrite_tol)
 
     def write(self, key: np.ndarray, value: np.ndarray) -> None:
         """Process one token and optionally archive its *original* KV pair."""
@@ -96,8 +122,8 @@ class SummerDeltaAttention:
                 slot = self._size
                 self._size += 1
             else:
-                # Reservoir sampling (Algorithm R): each of the `seen` tokens is
-                # equally likely to occupy one of the `capacity` slots.
+                # Algorithm R over write positions if there are no rewrites.
+                # Retained-key overwrites advance _seen without a random draw.
                 j = int(self._rng.integers(0, self._seen))
                 if j >= self.capacity:
                     return

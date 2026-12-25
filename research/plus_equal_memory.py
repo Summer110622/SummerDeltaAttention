@@ -1,4 +1,4 @@
-"""Equal-memory synthetic recall benchmark for SDA vs SDA+ (NumPy only).
+"""Equal-logical-payload synthetic recall benchmark for SDA vs SDA+ (NumPy only).
 
 Run:  OPENBLAS_NUM_THREADS=1 python research/plus_equal_memory.py [--quick]
 
@@ -9,8 +9,9 @@ Setup (synthetic, NOT a language-model benchmark)
 * Query = unit(key_t + sigma * unit(noise)) for a random target position t.
 * Metric: top-1 retrieval = argmax_j cos(output, value_j) == t.
 * Every method gets the same byte budget; archive capacity is derived from it
-  (float32 for the original SDA, packed int8 / int4 + fp16 scales + the cluster
-  index for SDA+). Bytes reported are the measured payload (+index for SDA+).
+  (float32 for original SDA, packed int8/int4 + floating scales + original-key
+  identities + actual cluster-index arrays for SDA+). Bytes denote logical
+  occupied payload, not allocated process RAM; see Plus.allocated_array_bytes.
 
 Methods: original SDA (reservoir archive, hard gate, no quantization), SDA+ with
 int8 and int4, and two ablations of SDA+ at int4: no delta state, and no gate

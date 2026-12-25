@@ -26,7 +26,7 @@ class PlusTests(unittest.TestCase):
         for j in range(100):
             m.write(np.eye(100)[j], [float(j), 1.0])
         self.assertEqual(m.archive_size, 7)
-        self.assertEqual(m.bytes_of_state_and_archive, 100 * 2 * 8 + 7 * (102 * 1 + 4))
+        self.assertEqual(m.bytes_of_state_and_archive, 100 * 2 * 8 + 7 * (102 + 2 * 8 + 100 * 8))
 
     def test_fewer_bits_means_fewer_bytes(self):
         sizes = {}
