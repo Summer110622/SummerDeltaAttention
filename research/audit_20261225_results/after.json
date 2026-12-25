@@ -1,0 +1,37 @@
+{
+  "SummerDeltaAttention_float32": {
+    "duplicate": 0,
+    "wrong_latest": 0,
+    "n": 300
+  },
+  "SummerDeltaAttention_float64": {
+    "duplicate": 0,
+    "wrong_latest": 0,
+    "n": 300
+  },
+  "SummerDeltaAttentionPlus_float32": {
+    "duplicate": 0,
+    "wrong_latest": 0,
+    "n": 300
+  },
+  "SummerDeltaAttentionPlus_float64": {
+    "duplicate": 0,
+    "wrong_latest": 0,
+    "n": 300
+  },
+  "scale": {
+    "int4_500000": 500000.00000000006,
+    "int8_1e+07": 10000000.0,
+    "int4_1e-06": 1e-06,
+    "int8_1e-06": 1e-06
+  },
+  "int4_cosine": {
+    "n": 300,
+    "norm_min": 0.9999999999999998,
+    "norm_max": 1.0000000000000002,
+    "scores_above_one": 0,
+    "rejected_at_099": 6
+  },
+  "read_schedule_different_slots": 0,
+  "cluster_read": "ok"
+}

@@ -17,7 +17,7 @@ accept = cosine(q, archived_key[j]) >= tau
 out    = F.T @ q + accept * (archived_value[j] - F.T @ archived_key[j])
 ```
 
-The archive is maintained by uniform reservoir sampling with a fixed maximum capacity. **It is not a constant-memory exact-recall solution:** it incurs `O(B(d_key+d_value))` archive memory and `O(B*d_key)` query-search work, in addition to the `O(d_key*d_value)` delta-state update. Exact retrieval of an archived key algebraically recovers its saved value, but this does not generalize to unseen or missing keys.
+The bounded archive samples write positions with Algorithm R when there are no retained-key rewrites. A retained-key rewrite overwrites its slot and advances the write counter without a random draw, so mixed streams are not uniformly sampled over unique keys. **It is not a constant-memory exact-recall solution:** it incurs `O(B(d_key+d_value))` archive memory and `O(B*d_key)` query-search work, in addition to the `O(d_key*d_value)` delta-state update. Exact retrieval of an archived key algebraically recovers its saved value, but this does not generalize to unseen or missing keys.
 
 ## Quick start
 
@@ -90,7 +90,7 @@ unit-triangular solves; `SoftChunkMixer` adds a bounded, Algorithm-R KV reservoi
 a learned temperature, and a learned soft confidence gate. Discrete reservoir
 selection and any supplied padding/validity masks do not receive surrogate
 gradients. The API is an experimental, noncausal read-after-write encoder
-primitive, not a pretrained model or production kernel:
+primitive, not a pretrained model or production kernel. Unlike the inference archive, SoftChunk samples distinct positions and does not overwrite duplicate projected keys; retained duplicates may mix during softmax:
 
 ```python
 from summer_delta_attention.softchunk import SoftChunkMixer
@@ -184,19 +184,92 @@ cap = Plus.capacity_for_budget(272 * 1024, 64, 64, bits=4, dtype="float32")
 sda_plus = Plus(64, 64, capacity=cap, bits=4, dtype="float32")
 ```
 
-Equal-memory synthetic recall, top-1 retrieval of the written value from a noisy key (N=16384, query noise σ=0.3, 2 seeds × 128 queries; `OPENBLAS_NUM_THREADS=1 python research/plus_equal_memory.py`, ~20 s on CPU):
+Equal **logical payload** synthetic recall, top-1 retrieval of the written value from a noisy key (N=16384, query noise σ=0.3, 2 seeds × 128 queries; `OPENBLAS_NUM_THREADS=1 python research/plus_equal_memory.py`). Re-measured after the overwrite/scale audit:
 
 | Byte budget | SDA original (float32) | SDA+ int8 | SDA+ int4 | SDA+ int4, no state, no gate |
 |---|---:|---:|---:|---:|
-| 272 KiB | 0.043 | 0.109 | 0.246 | 0.238 |
-| 2064 KiB | 0.223 | 0.922 | 1.000 | 1.000 |
+| 272 KiB | 0.043 | 0.066 | 0.066 | 0.031 |
+| 2064 KiB | 0.223 | 0.375 | 0.379 | 0.430 |
 
 How to read this (please do not over-claim):
 
-- **The gain is archive capacity.** Recall tracks the fraction of the N pairs that fit in the budget (512 → 1848 → 3434 archived pairs at 272 KiB). The last column, a plain quantized clustered KV archive with no delta state and no gate, matches the full variant, so the benchmark gives **no evidence that the delta state, the soft gate or top-m help**.
-- At 2064 KiB / int4 all N=16384 pairs are archived, so that cell is an upper bound set by the task, not a property of the gate.
-- Synthetic i.i.d.-style recall only (64 topic clusters, no recency, overwrites or distractors); not a language-model benchmark. Byte counts are payload (packed bits + fp16 scales) plus the cluster index; the NumPy reference stores int4 codes in int8 arrays, and no trained KDA/Kimi Linear is involved.
+- **The capacity gain is smaller after correct accounting.** At 272 KiB the retained counts are 512 / 645 / 768 (original / int8 / int4); at 2064 KiB they are 4096 / 5249 / 6255. The previous benchmark omitted original-key overwrite metadata and used FP16 scales; its numbers are historical and not comparable at the same stated budget. The current results do not demonstrate an advantage from the state, gate or top-m.
+- Quantized archive identity uses original normalized keys and a stable cosine-deficit comparison, not compressed-code equality. Original keys are included in the payload, along with scales (FP32 for FP32, FP64 for FP64) and the index's actual array bytes. The logical budget assumes packed int4 codes and counts only occupied slots; the NumPy implementation stores int4 in int8 arrays and preallocates all slots. Use `allocated_array_bytes` for persistent array allocation, not peak RSS. No process memory or latency claim is made.
+- Quantized read similarity is cosine similarity of the decoded direction, bounded to [-1,1]. Very high thresholds can still reject original-key queries because quantization changes direction; normalization does not undo that distortion.
+- Synthetic i.i.d.-style recall only (64 topic clusters, no recency, overwrites or distractors); not a language-model benchmark. No trained KDA/Kimi Linear is involved.
 - Reads rebuild the k-means index lazily after writes, so write-heavy interleaved workloads pay that cost; no latency claim is made.
+
+### Optional compact identity (unreleased)
+
+```python
+cap = Plus.capacity_for_budget(272 * 1024, 64, 64, bits=4,
+                               dtype="float32", exact_identity=False)
+sda_compact = Plus(64, 64, capacity=cap, bits=4, dtype="float32",
+                   exact_identity=False)
+```
+
+The default `exact_identity=True` preserves continuous, full-precision
+overwrite matching. `exact_identity=False` is an explicit **approximate**
+option for quantized archives: an eight-byte BLAKE2b fingerprint of the original
+direction (FP64 normalization, six-decimal component rounding), with a matching
+quantized-code guard. It uses a vectorized scan of uint64 fingerprints rather
+than an unaccounted Python dictionary. Identical signed-zero/literal rewrites
+are covered by tests; rounding and quantization boundaries may miss scaled or
+near-identical rewrites, and fingerprint collisions are not impossible. It does
+not implement the continuous `overwrite_tol` contract; non-default tolerances
+and `bits=None` are rejected in compact mode.
+
+**Budget migration notice:** for d_key=d_value=64, float32 int4, the historical
+68-byte estimate was incomplete. The corrected exact payload is 328 bytes per
+entry; compact is 80 bytes (excluding state/index). Existing capacity values
+remain valid, but recompute a budget-derived capacity with the chosen mode.
+For int4, N=16,384, sigma=.3, seeds 0/1 × 128 queries (synthetic):
+
+| Budget basis | KiB | Exact retained entries | Compact retained entries | Exact top-1 | Compact top-1 |
+|---|---:|---:|---:|---:|---:|
+| logical packed payload | 272 | 768 | 2956 | 17/256 | 41/256 |
+| logical packed payload | 2064 | 6255 | 16384 | 97/256 | 256/256 |
+| allocated persistent arrays | 272 | 645 | 1700 | 17/256 | 24/256 |
+| allocated persistent arrays | 2064 | 5249 | 13965 | 96/256 | 219/256 |
+
+All correct queries had retained targets. At fixed capacity 6255, 16,384
+writes took median 2.328s exact vs 1.592s compact (three CPU runs); at capacity
+768 compact was slightly slower. Fresh scale-rewrite tests with float32 inputs
+found 86/600 compact misses versus 0/600 exact; float64 inputs had 0/600 misses
+in both. This is why exact remains the default.
+
+The NumPy reference still stores int4 codes as int8, so compare measured
+`allocated_array_bytes` as well as logical packed payload. This property
+excludes temporary workspaces and Python/allocator overhead, not a peak-RSS
+measurement. See the [compact-mode report](research/audit_20261225_results/COMPACT.md)
+and reproducible benchmark `research/compact_identity_benchmark.py`.
+
+### Independent adversarial numerical follow-up (unreleased)
+
+The independent check of the compact-mode head identified five additional
+counterexamples: opposite maximum finite writes, extended-precision fingerprint
+collapse, FP16 empty/zero-norm clusters, high-dimensional FP16 key normalization,
+and budgets smaller than the mandatory state. These are repaired in the
+follow-up with regression tests.
+
+- Delta writes are staged and retry with per-column scaling if the ordinary
+  expression overflows. An unrepresentable update raises before modifying
+  state, archive or reservoir counters. Exceptional read results are scaled
+  or rejected explicitly; a fully accepted archive answer does not multiply
+  a non-finite fast projection by zero. The raw `fast` diagnostic can still be
+  non-finite when that unused projection itself is unrepresentable.
+- Inputs are validated before allocation/use; FP16 normalization and index
+  accumulation promote precision. Empty/zero-direction cluster sums retain
+  their previous finite centroid; unsuccessful index builds remain dirty.
+- Compact fingerprints preserve extended input precision until normalization;
+  the original approximation contract and measured float32 rounding misses
+  still apply. Impossible logical budgets raise rather than return a capacity
+  whose fixed state exceeds the budget.
+
+The compact-mode speed figures above were measured on the preceding head, not
+a speed promise for these extra finite-state checks. See
+[the independent audit follow-up](research/audit_20261225_results/ADVERSARIAL.md)
+for the rechecked retrieval numbers and reproducible tests.
 
 ## How to read the results (added after adversarial review)
 
@@ -204,6 +277,13 @@ How to read this (please do not over-claim):
 - **Hard gate vs soft attention.** With the full archive (ρ=1; 196 KiB for SDA vs 192 KiB for full KV) and query noise σ=1, SDA reaches 0.665 MSE (n=512) while plain softmax attention reaches 0.0415; the gate accepts only 29.6% of queries although the correct key is retrieved 97.5% of the time. The threshold was calibrated on σ∈{0, 0.4} at 50% retention only. On a *partial* archive (ρ=0.5, σ=0) softmax over the retained KV is much worse (0.743) than gated retrieval.
 - **Task bias.** Queries are uniform over all past keys with i.i.d. random keys/values: no recency, overwrites, distractors or anisotropic keys. Calibration of the "KDA proxy" therefore selects almost no forgetting, and the proxy (time-invariant per-channel decay) is not Kimi Delta Attention.
 - **Capacity.** d_k=32 holds ~32 associations but 512–2048 are written; no equal-memory baseline with a larger state or a recency/eviction-policy KV cache is included.
+
+## Audit follow-up (unreleased)
+
+- Stable original-key matching fixes float32 re-scaled rewrites and SDA+ signed-zero/re-scaled duplicates, without merging distinguishable nearby keys at the default cosine-deficit tolerance.
+- SDA+ scales use at least FP32, quantization is checked before state/stream mutation, and archived decoded directions are normalized. Clustering clamps the requested number of clusters to the number of entries and rebuilds with a separate reproducible seed.
+- The index reports actual array bytes and logical archive accounting includes overwrite identity. The new budget numbers above replace the prior incomplete accounting.
+- SoftChunk retains position-based semantics, accepts NumPy integer chunk sizes, and validates gate/index/mask shapes even when the archive is empty.
 
 ## Errata / changes in 0.1.1
 

@@ -7,6 +7,8 @@ are discrete. This is not a production kernel or pretrained language model.
 """
 from __future__ import annotations
 
+from numbers import Integral
+
 import numpy as np
 
 try:
@@ -17,7 +19,11 @@ except ImportError as exc:  # pragma: no cover - exercised on minimal installs
 
 
 def reservoir_indices(length: int, capacity: int, seed: int = 0) -> torch.Tensor:
-    """Return Algorithm-R position indices, reproducible for a fixed seed."""
+    """Return Algorithm-R position indices, reproducible for a fixed seed.
+
+    Distinct positions remain distinct even if their projected keys coincide;
+    this trainable noncausal primitive does not implement inference overwrite.
+    """
     if length < 0 or capacity < 0:
         raise ValueError("length and capacity must be nonnegative")
     slots = list(range(min(length, capacity)))
@@ -49,7 +55,7 @@ def delta_state_chunked(keys: torch.Tensor, values: torch.Tensor, *,
         raise ValueError("keys and values must be aligned rank-three tensors")
     if not 0 < beta <= 1:
         raise ValueError("beta must be in (0, 1]")
-    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
+    if isinstance(chunk_size, (bool, np.bool_)) or not isinstance(chunk_size, Integral) or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer")
     if not torch.isfinite(keys).all() or not torch.isfinite(values).all():
         raise ValueError("keys and values must be finite")
@@ -74,7 +80,8 @@ def soft_archive_read(queries: torch.Tensor, keys: torch.Tensor, values: torch.T
     ``queries`` and ``keys`` must be row-normalized. Indices can be shared
     ``(capacity,)`` or per-example ``(batch, capacity)`` reservoir positions.
     Invalid archive slots are masked before softmax; an empty archive returns
-    the fast prediction unchanged.
+    the fast prediction unchanged. This position-sampled archive mixes
+    retained positions, including repeated keys; it is not latest-write-wins.
     """
     if queries.ndim != 3 or keys.ndim != 3 or values.ndim != 3:
         raise ValueError("queries, keys, and values must be rank-three tensors")
@@ -82,6 +89,16 @@ def soft_archive_read(queries: torch.Tensor, keys: torch.Tensor, values: torch.T
         raise ValueError("queries, keys, and values must have aligned batch dimensions")
     if indices.ndim not in (1, 2):
         raise ValueError("indices must have shape (capacity,) or (batch, capacity)")
+    if indices.ndim == 2 and indices.shape[0] != keys.shape[0]:
+        raise ValueError("per-example indices must match batch size")
+    if gate.ndim == 2:
+        gate = gate.unsqueeze(-1)
+    if gate.shape not in ((queries.shape[0], queries.shape[1], 1),
+                          (queries.shape[0], 1, 1)):
+        raise ValueError("gate must have shape (batch, queries) or (batch, queries, 1)")
+    if archive_mask is not None and (archive_mask.shape != (keys.shape[0], indices.shape[-1])
+                                     or archive_mask.dtype != torch.bool):
+        raise ValueError("archive_mask must be boolean with shape (batch, retained_capacity)")
     fast = torch.bmm(queries, state)
     if indices.numel() == 0:
         return fast
@@ -89,8 +106,6 @@ def soft_archive_read(queries: torch.Tensor, keys: torch.Tensor, values: torch.T
         archive_keys = keys.index_select(1, indices)
         archive_values = values.index_select(1, indices)
     else:
-        if indices.shape[0] != keys.shape[0]:
-            raise ValueError("per-example indices must match batch size")
         archive_keys = keys.gather(1, indices.unsqueeze(-1).expand(-1, -1, keys.shape[-1]))
         archive_values = values.gather(1, indices.unsqueeze(-1).expand(-1, -1, values.shape[-1]))
     scores = torch.as_tensor(scale, dtype=queries.dtype, device=queries.device) * torch.bmm(
@@ -108,11 +123,6 @@ def soft_archive_read(queries: torch.Tensor, keys: torch.Tensor, values: torch.T
         weights = weights * viable
     archive = torch.bmm(weights, archive_values)
     correction = archive - torch.bmm(torch.bmm(weights, archive_keys), state)
-    if gate.ndim == 2:
-        gate = gate.unsqueeze(-1)
-    if gate.shape not in ((queries.shape[0], queries.shape[1], 1),
-                          (queries.shape[0], 1, 1)):
-        raise ValueError("gate must have shape (batch, queries) or (batch, queries, 1)")
     if viable is not None:
         gate = gate * viable
     return fast + gate * correction

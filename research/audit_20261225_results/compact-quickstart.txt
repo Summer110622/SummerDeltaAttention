@@ -1,0 +1,6 @@
+Synthetic exact-key association recall; lower MSE is better
+SDA v5-Gated (reservoir archive): 0.4735
+KDA-style untrained proxy:        0.9168
+Full-KV sharp softmax reference:  0.0000
+SDA archive: 64/128; array payload: 28.0 KiB
+This is not a trained KDA/Kimi Linear benchmark.
