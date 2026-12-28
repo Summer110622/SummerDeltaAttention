@@ -9,7 +9,9 @@ Summer Delta Attention v5-Gated (SDA-5) combines a **no-decay delta-rule fast-we
 
 [Paper](papers/v3/SDA-v3-EN.pdf) · [LaTeX](papers/v3/SDA-v3-EN.tex) · [Experiments, data and Japanese guide](research/sda_v3/README.md)
 
-The V3 study routes only rejected and evicted records to the delta state. The revised hybrid reduced average reconstruction MSE versus a larger, regression-assisted archive under the same persistent array budget in six synthetic settings. The advantage reversed under sustained strong noise. The [research implementation](research/sda_v3/sda_v3.py) is separate from the package API described below.
+The V3 study routes only rejected and evicted records to the delta state. The revised hybrid reduced average reconstruction MSE versus a larger, regression-assisted archive under the same persistent array budget in six synthetic settings with FP64 storage and 32-dimensional keys. The advantage reversed under sustained strong noise. The [research implementation](research/sda_v3/sda_v3.py) is separate from the package API described below.
+
+The [precision study](research/precision/README.md) varies the archive and recurrent state together across FP32, INT8 and packed INT4. With each side choosing its format on separate development data, the archive alone has lower mean MSE in six of 15 settings (one inconclusive) and ties in nine. At fixed precision the hybrid has 14 significant advantages and eight significant losses in 45 comparisons. The [switching study](research/sda_v3/switching_results/README.md) tests changes in query noise for the FP64 reference.
 
 ## Algorithm
 
@@ -28,7 +30,7 @@ The bounded archive samples write positions with Algorithm R when there are no r
 ## Quick start
 
 ```bash
-python -m pip install -e ".[research]"   # research extra: pandas + matplotlib (library alone needs only NumPy)
+python -m pip install -e ".[research]"   # research extra: pandas + matplotlib + scipy (library alone needs only NumPy)
 python -m examples.quickstart
 python -m unittest discover -s tests -v
 ```

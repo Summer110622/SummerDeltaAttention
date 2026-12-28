@@ -1,10 +1,13 @@
 """History versus independent mixture. Fixed equal prior odds, no extra fit."""
-from history import *
+if __package__:
+    from .history import *
+else:
+    from history import *
 from scipy.special import logsumexp
 FRESH=range(997000,997032)
 def robust(q,X,V,S,n,sc):
     scores=q@X.T
-    exact=scores.max(1)>=1-1e-12
+    slots,_,_,exact=top_matches(scores,q,X)
     m=n-len(X)
     L=[np.exp(np.interp(scores,*table(s))) for s in NOISE[1:]]
     Z=np.column_stack([np.full(len(q),m)]+[l.sum(1)+m for l in L])
@@ -21,8 +24,9 @@ def robust(q,X,V,S,n,sc):
     prob=expit(share-iid)[:,None]
     pi=prob*softmax(s,axis=1)+(1-prob)/4.
     hit=sum(l*pi[:,j+1,None] for j,l in enumerate(L))
-    out=(hit@V+m*(pi@sc)[:,None]*(q@S))/(pi*Z).sum(1,keepdims=True)
-    out[exact]=V[scores[exact].argmax(1)]
+    den=(pi*Z).sum(1,keepdims=True)
+    out=(hit/den)@V+(m/den)*(pi@sc)[:,None]*(q@S)
+    out[exact]=V[slots[exact]]
     return out,prob.mean()
 def benchmark():
     assert not set(FRESH)&set([*DEV,*TEST,*TRAIN,*EVAL,*SEEDS])

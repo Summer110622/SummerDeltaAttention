@@ -31,3 +31,27 @@ jobs:
       - run: python -m pip install -e .
       - run: python -m pip install torch==2.13.0+cpu --index-url https://download.pytorch.org/whl/cpu
       - run: python -m unittest tests.test_softchunk -v
+  v3-reference:
+    runs-on: ubuntu-latest
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r research/sda_v3/requirements.txt
+      - name: Require all V3 numerical, switching and precision tests
+        run: |
+          python - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests", pattern="test_sda_v3*.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit(1)
+          PY
+      - run: python research/sda_v3/verify_runtime.py
+      - run: cd research/sda_v3 && sha256sum -c revision.sha256
+      - run: python -m research.precision.summarize --check
