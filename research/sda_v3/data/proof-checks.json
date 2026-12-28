@@ -1,0 +1,9 @@
+{
+  "symbolic_identities": 3,
+  "rational_chunk_cases": 120,
+  "exact_reservoir_distributions": 35,
+  "implementation_witnesses": 6,
+  "ideal_quantization_cases": 1536,
+  "batch_queries": 640,
+  "batch_max_abs_error": 6.661338147750939e-16
+}

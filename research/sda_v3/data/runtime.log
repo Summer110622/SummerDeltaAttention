@@ -1,0 +1,2 @@
+output count 2304 max abs error 1.0880185641326534e-14
+153 grid nodes vs adaptive quadrature [0,40], max log error 2.842170943040401e-14

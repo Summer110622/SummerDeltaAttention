@@ -1,0 +1,1 @@
+After mixed-noise failure. New 32 seeds 997000..997031. Fixed 32-step shared or iid prior with equal odds. Compare all methods on same streams, pooled per seed, no more tuning.

@@ -1,0 +1,1 @@
+Third evaluation. Hold configured scales and models fixed. History size 32 before each query, reset per stream. Evaluate 32 new seeds, homogeneous and independent mixed noise, average six conditions per seed. Compare uniform and historical priors. No further tuning.

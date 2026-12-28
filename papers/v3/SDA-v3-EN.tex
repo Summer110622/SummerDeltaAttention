@@ -1,0 +1,1007 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[letterpaper,top=0.8in,bottom=0.8in,left=0.74in,right=0.74in,headheight=14pt]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,tabularx,array,graphicx,xcolor,hyperref,fancyhdr,fontspec,balance}
+\setmainfont{Liberation Serif}
+\setsansfont{Liberation Sans}
+\setmonofont{DejaVu Sans Mono}[Scale=0.86]
+\hypersetup{colorlinks=true,linkcolor=blue!45!black,urlcolor=blue!45!black,pdfauthor={SummerAI/O},pdftitle={Summer Delta Attention: A Self-Contained Theory of Delta Memory and Bounded Archive Retrieval}}
+\setlength{\columnsep}{0.27in}
+\setlength{\parindent}{1em}
+\hyphenpenalty=500\lefthyphenmin=3\righthyphenmin=3
+\setlength{\parskip}{2pt}
+\setlength{\emergencystretch}{2em}
+\setlength{\abovedisplayskip}{6pt plus 2pt}
+\setlength{\belowdisplayskip}{6pt plus 2pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textsf{Summer Delta Attention}}
+\fancyhead[R]{\small Version 3 \textbullet\ Preprint}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{counterexample}{Counterexample}
+\newcommand{\R}{\mathbb R}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\newcommand{\ip}[2]{\left\langle#1,#2\right\rangle}
+\newcommand{\MSE}{\operatorname{MSE}}
+\newcommand{\rank}{\operatorname{rank}}
+\newcommand{\tril}{\operatorname{tril}}
+\newcommand{\clip}{\operatorname{clip}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\F}{\mathrm{F}}
+\title{\textbf{Summer Delta Attention: A Self-Contained Theory of\\Delta Memory and Bounded Archive Retrieval}\\[3pt]
+\large Version 3: Matched Budgets, Discarded Records, and Noisy Queries}
+\author{\textbf{SummerAI/O}}
+\date{December 28, 2026}
+\makeatletter
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\vspace{-4mm}
+\begin{center}
+\small\textsf{Technical preprint \quad|\quad Not peer reviewed}
+\end{center}
+\begin{abstract}
+A bounded key--value archive and a matrix updated by the delta rule compete for memory. We ask which writes should reach the matrix. In a reproduction with 512 associations, the apparent error advantage of a dense hybrid over a smaller archive falls from $0.0241$ to $-0.0002$ when the archive can spend the same byte budget. We route only rejected and evicted records to the matrix and derive an exact finite-stream risk recurrence for spherical keys, linear signal and independent noise under ideal selection. On separate synthetic tests with 64 paired seeds, the revised hybrid achieves mean squared errors of $0.4932$ and $0.1998$ at 512 associations for independent and structured values, respectively. A larger archive with a fitted linear fallback achieves $0.5111$ and $0.2119$. These means cover three query noise levels. At stronger noise the ordering reverses. Two further evaluations test probability-weighted reads and adaptation to recent query noise. The analysis also corrects the empty-archive bound and top-$m$ pruning condition, bounds the inverse chunk operator and gives a causal prefix construction. The comparisons concern persistent payload and synthetic recall. They establish neither a speed advantage nor language-model quality.
+
+\end{abstract}
+\noindent\textbf{Keywords:} associative memory, delta rule, bounded archive, recall guarantees, quantization, triangular solve, blockwise state.
+\vspace{4mm}
+\end{@twocolumnfalse}
+]
+\makeatother
+\section{Introduction}
+A sequence of key--value associations can be represented by storing individual records or compressing their associations into a fixed-dimensional state. The two approaches entail different storage and retrieval costs. SDA separates a fast associative state from a bounded archive that can correct a query-dependent prediction. The objective is to determine which guarantees follow from these equations, under which assumptions they hold, and where they fail.
+
+\paragraph{Scope and contributions.}
+The baseline is pinned to commit \nolinkurl{40f9b2075336e452601c7a0366c4394e1d8a2673} of Summer110622/SummerDeltaAttention. The package version is 0.1.1; Version 3 denotes this manuscript, not a software release. The new discard-only update and read rules are separate research code. The baseline family contains:
+\begin{itemize}
+\item \textbf{SDA-5}: dense no-decay state, exhaustive archive search, hard residual correction.
+\item \textbf{SDA+}: quantized archive, optional clustered search, convex state--archive mixture.
+\item \textbf{SDA-SoftChunk}: chunkwise state update and trainable noncausal residual read.
+\item \textbf{SDA-Linear}: a separate block-diagonal theoretical state with explicit block-normalization and selection assumptions.
+\end{itemize}
+We give 30 numbered theorems, supporting results, explicit counterexamples, proof dependencies, reproduction instructions, and controlled measurements. Each claim applies to its stated variant.
+
+\paragraph{Decision under a byte ceiling.}
+All-write training can spend state capacity on records still in the archive. We instead send the state each record rejected or displaced by the reservoir. This makes every unavailable position contribute exactly once. We measure the gain against using the same bytes for additional archive entries, including an archive-only baseline that fits a linear predictor at read time. We keep the original theorem numbers so readers can locate the changes to Lemma 1 and Theorem 26.
+
+\paragraph{Scope.}
+The proofs use explicit assumptions and the measurements refer to synthetic tasks. This self-contained report makes no claim of priority relative to other work.
+\section{Notation and Basic Operators}
+Let $k_t\in\R^d$, $v_t\in\R^p$, and $q\in\R^d$ be column vectors, $d,p>0$. The state is $S_t\in\R^{d\times p}$, initially $S_0=0$; the archive capacity $B$ is a nonnegative integer. Expressions such as $q^\top S_t$ in code are transposes of our convention.
+Unless specified otherwise, keys and queries are normalized by $\mathcal N(x)=x/\norm{x}_2$ for $x\ne0$; $\beta\in(0,1]$, $\tau\in[-1,1]$. We use Euclidean and induced norms $\norm{\cdot}_2$ and Frobenius norm $\norm{\cdot}_\F$. Cauchy--Schwarz applied columnwise shows $\norm{S^\top x}_2\le\norm{S}_2\norm{x}_2\le\norm{S}_\F\norm{x}_2$.
+\begin{definition}[Delta write]
+\begin{align}
+f_S(k)&=S^\top k, &e_t&=v_t-S_{t-1}^\top k_t,\nonumber\\
+S_t&=S_{t-1}+\beta k_t e_t^\top .
+\label{eq:delta}
+\end{align}
+No separate multiplicative forgetting factor is applied.
+\end{definition}
+\begin{definition}[Bounded archive]
+$A_t=\{(a_i,b_i)\}_{i=1}^{M_t}$, $M_t\le B$, contains unit keys and stored values. A matching retained key is rewritten in place; otherwise insertion or replacement is attempted via position-based reservoir sampling.
+\end{definition}
+\begin{definition}[Hard residual read]
+For a nonempty archive, select $j\in\arg\max_i q^\top a_i$ with gate $g(q)=\ind\{q^\top a_j\ge\tau\}$ and define
+\begin{equation}
+r_S(q)=S^\top q+g(q)(b_j-S^\top a_j).
+\label{eq:hard}
+\end{equation}
+On rejection or an empty archive, return the fast state. The implementation chooses the first maximal score in storage order; guarantees are conditional on selection.
+\end{definition}
+
+\section{Delta-State Theory}
+\begin{theorem}[Gradient and current-key error]
+For any $k,v$, including a zero key, the delta update is a gradient step on $L(S)=\frac12\norm{v-S^\top k}_2^2$. For $S'=S+\beta ke^\top$, $e=v-S^\top k$,
+\begin{equation}
+v-S'^\top k=(1-\beta\norm{k}_2^2)e .
+\label{eq:local}
+\end{equation}
+\end{theorem}
+\begin{proof}
+Expand $L$ into squared component errors and differentiate: $\partial L/\partial S_{ij}=-k_i e_j$, so $\nabla_S L=-ke^\top$. Multiplying the update by $k$ gives $S'^\top k=S^\top k+\beta e(k^\top k)$; subtract from $v$.
+\end{proof}
+The error norm does not increase when $\beta\norm{k}^2\in[0,2]$, and strictly decreases for nonzero error in the interior. A unit key and $\beta=1$ give exact immediate recall, not preservation after later writes.
+\begin{corollary}[Repeated identical writes]
+For a fixed value and unit key, $e_m=(1-\beta)^m e_0$.
+\end{corollary}
+\begin{proof}
+Induct using \eqref{eq:local}. For $0<\beta<1$, residual ratio $\varepsilon\in(0,1)$ is achieved when $m\ge\lceil\log\varepsilon/\log(1-\beta)\rceil$; for $\beta=1$, one write suffices.
+\end{proof}
+\begin{theorem}[Cross-key interference]
+For any query $q$,
+\begin{equation}
+f_{S'}(q)-f_S(q)=\beta(k^\top q)e .
+\end{equation}
+\end{theorem}
+\begin{proof}
+$(S'-S)^\top q=\beta(ke^\top)^\top q$. Orthogonal queries are unchanged. For $|k^\top q|\le\mu$, the change has norm at most $\beta\mu\norm e$.
+\end{proof}
+\begin{counterexample}[No decay does not imply no forgetting]
+Use $d=2,p=1,S_0=0,\beta=1$, write $((1,0)^\top,1)$ then $((3/5,4/5)^\top,0)$. The resulting states are $S_1=(1,0)^\top$ and $S_2=(16/25,-12/25)^\top$. Thus $S_2^\top k_1=16/25\ne1$, despite both keys being unit.
+\end{counterexample}
+\begin{theorem}[Energy of realizable writes]
+Suppose one fixed $S_\star$ satisfies $v_t=S_\star^\top k_t$ for all $t$. Define $E_t=S_t-S_\star$. Then
+\begin{align}
+E_t&=(I-\beta k_tk_t^\top)E_{t-1},\nonumber\\
+\norm{E_t}_\F^2&=\norm{E_{t-1}}_\F^2-
+\beta(2-\beta)\norm{E_{t-1}^\top k_t}_2^2 .
+\label{eq:energy}
+\end{align}
+\end{theorem}
+\begin{proof}
+Substitute residual $-E_{t-1}^\top k_t$. For $P=k_tk_t^\top$, $P^\top=P$ and $P^2=P$; thus $(I-\beta P)^\top(I-\beta P)=I-\beta(2-\beta)P$. Sum the quadratic form across columns of $E_{t-1}$.
+\end{proof}
+Telescoping gives $\sum_{t=1}^T\norm{E_{t-1}^\top k_t}^2\le\norm{E_0}_\F^2/[\beta(2-\beta)]$. Unprobed directions need not converge.
+\begin{theorem}[Convergence for a repeated spanning cycle]
+For unit $k_1,\ldots,k_m$ spanning $\R^d$, a repeated ordered cycle with realizable fixed values and $0<\beta\le1$ satisfies
+\[
+P=(I-\beta k_mk_m^\top)\cdots(I-\beta k_1k_1^\top),\quad
+\rho=\norm P_2<1,
+\]
+and $\norm{E_{rm}}_\F\le\rho^r\norm{E_0}_\F$.
+\end{theorem}
+\begin{proof}
+Every factor is nonexpansive by Theorem 3. Equality $\norm{Pu}=\norm u$ for unit $u$ would require equality at every factor, hence orthogonality to its key and no change in that vector. Thus the original $u$ would be orthogonal to the spanning set, a contradiction. Continuity and compactness of the unit sphere give a maximum strictly less than one. Apply it to each column and cycle.
+\end{proof}
+This does not guarantee linguistic generalization; it relies on realizability, spanning and repetition.
+\begin{theorem}[Finite-stream state bound]
+For unit keys and $0<\beta\le1$, without realizability,
+\begin{equation}
+\norm{S_N}_\F^2\le\norm{S_0}_\F^2+
+\beta\sum_{t=1}^N\norm{v_t}_2^2 .
+\end{equation}
+\end{theorem}
+\begin{proof}
+Decompose $S=ku^\top+S_\perp$ with $u=S^\top k$ and $S_\perp^\top k=0$. Only the parallel component changes, to $(1-\beta)u+\beta v$. Expanding,
+\begin{align*}
+\norm{(1-\beta)u+\beta v}^2
+={}&(1-\beta)\norm u^2+\beta\norm v^2\\
+&-\beta(1-\beta)\norm{u-v}^2.
+\end{align*}
+The increment is at most $\beta\norm v^2$. Sum over writes.
+\end{proof}
+If $\norm v\le V$, the bound is $\sqrt{\norm{S_0}_\F^2+\beta NV^2}$; it is not a uniform infinite-horizon bound.
+\begin{theorem}[Limits of a linear state]
+Given row-key matrix $K\in\R^{N\times d}$ and row-value matrix $V\in\R^{N\times p}$, exact representation by one state is possible iff every column of $V$ is in the column space of $K$. Equivalently,
+\[
+K^\top a=0\implies a^\top V=0.
+\]
+\end{theorem}
+\begin{proof}
+The equation $KS=V$ is a separate linear system for each column. The orthogonal complement of $\operatorname{col}K$ is $\ker K^\top$, and in finite dimensions the double orthogonal complement is the original subspace.
+\end{proof}
+For $N>d$, $\rank K<N$. Choose nonzero $a\in\ker K^\top$ and a $V$ with first column $a$; then $a^\top V$ has a positive first component, refuting arbitrary representation. A separate finite-bit bound follows from counting: $Np$ independent $b$-bit values give $2^{Npb}$ assignments, but an $m$-bit state with $m<Npb$ has only $2^m$ states. Two assignments must share a state and cannot both be exactly recovered. This does not bound unbounded-precision real encodings.
+
+\section{Residual Archive Reads}
+\begin{theorem}[Fusion and conditional exact recall]
+For a selected pair $(a,b)$,
+\begin{equation}
+r_S(q)=S^\top(q-ga)+gb.
+\label{eq:fused}
+\end{equation}
+When $q=a,g=1$, the output is $b$; when $g=0$, it is $S^\top q$.
+\end{theorem}
+\begin{proof}
+Distribute $S^\top$ over the two terms, recovering \eqref{eq:hard}; substitute the given conditions.
+\end{proof}
+Correct retention, selection, and acceptance are prerequisites. Separate floating-point projections need not cancel bitwise.
+\begin{theorem}[Near-match error bound]
+For unit $q,a$ and acceptance,
+\begin{align}
+\norm{r_S(q)-b}_2
+&\le\norm S_2\sqrt{2(1-q^\top a)}\nonumber\\
+&\le\norm S_\F\sqrt{2(1-\tau)} .
+\label{eq:near}
+\end{align}
+\end{theorem}
+\begin{proof}
+By \eqref{eq:fused}, the difference is $S^\top(q-a)$. Apply the induced norm and $\norm{q-a}^2=2(1-q^\top a)$. Acceptance gives $q^\top a\ge\tau$.
+\end{proof}
+If the target function satisfies $\norm{h(q)-h(a)}\le L\norm{q-a}$ and the stored value $\norm{b-h(a)}\le\epsilon$, then by the triangle inequality
+$\norm{r_S(q)-h(q)}\le(\norm S_2+L)\sqrt{2(1-\tau)}+\epsilon$.
+Without this regularity, key similarity does not imply value similarity.
+\begin{theorem}[Nearest-neighbor separation]
+Suppose a retained target $a_\star$ is at least distance $D>0$ from every other key. Then $\norm{q-a_\star}<D/2$ guarantees unique nearest-neighbor selection. The additional bound $\norm{q-a_\star}^2\le2(1-\tau)$ ensures acceptance.
+\end{theorem}
+\begin{proof}
+For every competitor $a_i$, $\norm{q-a_i}\ge D-\norm{q-a_\star}>\norm{q-a_\star}$. For unit keys, minimizing distance equals maximizing cosine. The second condition substituted into the cosine identity proves acceptance.
+\end{proof}
+Equality in the separation bound may allow ties. Absent targets are not covered.
+\begin{theorem}[Correction risk]
+With target $Y$, fast prediction $F=S^\top q$, and correction $C=b_j-S^\top a_j$,
+\begin{equation}
+\begin{aligned}
+&\norm{F+gC-Y}^2-\norm{F-Y}^2\\
+&\quad=2g\ip{F-Y}{C}+g^2\norm C^2 .
+\end{aligned}
+\end{equation}
+\end{theorem}
+\begin{proof}
+Expand both squared norms. With a binary gate, acceptance reduces conditional expected error iff the conditional expectation of $2\ip{F-Y}{C}+\norm C^2$ is negative. A fixed similarity threshold is not proved optimal.
+\end{proof}
+\begin{counterexample}[Correction may worsen a correct prediction]
+Set $d=p=1$, $q=S=Y=1$, select erroneous record $a=1,b=-1$ with $g=1$. Fast error is zero; corrected squared error is four. Exact key selection does not certify the value's truth.
+\end{counterexample}
+
+\section{Reservoir Sampling and Rewrites}
+For $B>0$, retain the first $B$ positions. Each $t>B$ draws an independent uniform integer in $\{1,\ldots,t\}$; if it is at most $B$, replace that slot, else do nothing. For $B=0$ the archive is empty, and for $N\le B$ all positions are retained.
+\begin{theorem}[Uniform retained-position distribution]
+Without retained-key rewrites, for $N\ge B$ each size-$B$ subset is retained with probability $\binom NB^{-1}$.
+\end{theorem}
+\begin{proof}
+Induct from $t=B$. For target subset $U$ not containing $t$, the probability is $\binom{t-1}B^{-1}(1-B/t)=\binom tB^{-1}$. If $t\in U$, its previous subset must equal $U\setminus\{t\}$ plus one of $t-B$ outside positions. Each has probability $\binom{t-1}B^{-1}$ and the extra slot is replaced with probability $1/t$. Summing gives the same result.
+\end{proof}
+\begin{corollary}
+Each specified position survives with probability $B/N$ for $0<B\le N$.
+\end{corollary}
+\begin{proof}
+Exactly $\binom{N-1}{B-1}$ subsets contain it. Divide by $\binom NB$. For $B=0$ retention is zero.
+\end{proof}
+\begin{theorem}[Local latest-write contract]
+Matching a retained key replaces its slot with no reservoir draw while advancing the write counter. The slot stores its most recent assigned pair while unmodified.
+\end{theorem}
+\begin{proof}
+The successful matching branch bypasses append and random replacement, then assigns both arrays in that slot. This is a local contract, not a permanent record of evicted keys.
+\end{proof}
+\begin{counterexample}[Rewrite sampling is not uniform]
+Capacity one, writes $A,A,B$: the first position is overwritten surely, the second survives with probability $2/3$, and $B$ with $1/3$. This is neither a uniform sample of three positions nor of two unique keys.
+\end{counterexample}
+\begin{theorem}[Ideal zero-fallback MSE]
+Let $N\ge 1$ and let the target be a position selected independently of the reservoir draws and values. Assume independent zero-mean values with coordinate variance $\sigma_v^2$, retrieval independent of values, correct acceptance of every retained target and rejection of every missing target. Without rewrites,
+\[
+\mathbb E[\MSE]=(1-\min(B,N)/N)\sigma_v^2 .
+\]
+\end{theorem}
+\begin{proof}
+Correct acceptance incurs zero error; rejection returns zero, yielding expected coordinate error $\sigma_v^2$. Apply the marginal retention probability.
+\end{proof}
+False acceptance of an independent wrong value yields $2\sigma_v^2$ by zero mean and independence. Consequently zero-fallback risk is $(2p_f+p_r)\sigma_v^2$ for false-acceptance and rejection probabilities $p_f,p_r$. The delta state depends on values, so this formula cannot be substituted directly for SDA.
+
+\section{Numerical Contracts}
+\begin{theorem}[Cosine deficit]
+For unit $u,w$, $1-u^\top w=\tfrac12\norm{u-w}_2^2$.
+\end{theorem}
+\begin{proof}
+Expand the squared norm. Exact-real cosine thresholding equals squared chord-deficit thresholding.
+\end{proof}
+The code filters with a dot product and then renormalizes and evaluates chord distance to avoid subtracting near-equal numbers. This does not prove universal finite-precision equivalence. The distance-tolerance relation is not transitive: unit-circle directions at $0,\theta,2\theta$ with $0<2\theta<\pi$ and $\eta=1-\cos\theta$ satisfy adjacent matches but not endpoint matching. Merging can be history-dependent.
+
+For finite nonzero $x$, set $m=\max_i|x_i|$ and $z=x/m$. Then $1\le\norm z\le\sqrt d$ and $\mathcal N(z)=\mathcal N(x)$ in exact arithmetic. Scaling reduces the risk of overflow in a direct sum of squares.
+\begin{theorem}[Column-scaled update]
+For column $s_j$ and value component $v_j$, let $c_j=\max(\norm{s_j}_\infty,|v_j|)$ (use one if zero). Then
+\[
+s'_j=c_j\left[\frac{s_j}{c_j}
++\beta k\left(\frac{v_j}{c_j}
+-k^\top\frac{s_j}{c_j}\right)\right]
+\]
+equals the ordinary update in exact arithmetic.
+\end{theorem}
+\begin{proof}
+Distribute the positive scalar, recovering $s_j+\beta k(v_j-k^\top s_j)$. Scaled reads follow by the same algebra.
+\end{proof}
+The implementation retries nonfinite outputs with scaling and rejects an unrepresentable update before assigning the candidate. It does not provide transactional guarantees for all possible exceptions. An unused fast diagnostic may be nonfinite even when the accepted output is finite.
+
+\section{SDA+: quantized storage}
+\subsection{Quantization}
+For $2\le r\le8$, $Q=2^{r-1}-1$, nonzero vector $x\in\R^m$, define ideal scale $s=\max_i|x_i|/Q$ and codes $c_i=\clip(\mathrm{round}(x_i/s),-Q,Q)$. Dequantization returns $\tilde x=sc$; zero vectors receive zero codes.
+\begin{theorem}[Ideal quantization bound]
+With exact scale and nearest rounding,
+$\norm{\tilde x-x}_\infty\le s/2$,
+$\norm{\tilde x-x}_2\le\sqrt m\,s/2$.
+For $x,\tilde x\ne0$,
+\[
+\norm{\mathcal N(\tilde x)-\mathcal N(x)}
+\le\frac{2\norm{\tilde x-x}}{\norm x}.
+\]
+\end{theorem}
+\begin{proof}
+Every scaled coordinate lies in $[-Q,Q]$, so its rounding error is at most $1/2$. Multiply by $s$ and take a squared sum. For direction, decompose
+$\tilde x/\norm{\tilde x}-x/\norm x
+=(\tilde x/\norm{\tilde x}-\tilde x/\norm x)+(\tilde x-x)/\norm x$.
+The first term's norm is $|\norm x-\norm{\tilde x}|/\norm x\le\norm{\tilde x-x}/\norm x$ by reverse triangle inequality. Add the second bound.
+\end{proof}
+Actual scale storage/rounding, saturation and finite multiplication introduce extra errors. The implementation uses at least FP32 scales, verifies decoding, and normalizes decoded key directions.
+\begin{corollary}[Ranking margin]
+If every unit decoded key differs from the original by norm at most $\delta$, any unit-query score changes by at most $\delta$. A unique exhaustive winner with margin greater than $2\delta$ remains first; any score whose distance from the threshold exceeds $\delta$ retains its decision.
+\end{corollary}
+\begin{proof}
+Cauchy--Schwarz bounds $|q^\top(\tilde a-a)|$ by $\delta$. The winner may drop by $\delta$ and a competitor rise by $\delta$. The threshold result follows directly.
+\end{proof}
+\subsection{Exact and compact identity}
+Exact mode retains original normalized keys independently of the lossy archive codes. Compact mode rounds normalized input to six decimals, stores an eight-byte fingerprint and requires matching quantized codes.
+\begin{theorem}[Finite identity is not injective]
+For $d\ge2$, a fixed 64-bit fingerprint combined with a fixed-length quantization code cannot be injective over all unit directions.
+\end{theorem}
+\begin{proof}
+There are infinitely many directions and finitely many combined codes. The pigeonhole principle gives distinct inputs with identical output.
+\end{proof}
+The guard cannot eliminate all collisions, and rounding boundaries may miss near-identical rewrites. Compact mode rejects nondefault overwrite tolerances and unquantized storage; it does not implement the continuous-distance contract.
+\subsection{Candidates and soft read}
+Partition stored keys into $C$ clusters, select $P$ by center score, search their union, then choose top $m$ decoded keys.
+\begin{lemma}[Safe pruning for top $m$]
+Suppose all decoded keys in a cluster lie within radius $R$ of center $\mu$ and $\|q\|_2=1$. Once at least $m\ge1$ records have been scored outside the cluster, let $s_{(m)}$ be their $m$th largest score. The cluster can be skipped if
+\[
+q^\top\mu+R<s_{(m)}.
+\]
+\end{lemma}
+\begin{proof}
+Every score satisfies $q^\top a=q^\top\mu+q^\top(a-\mu)\le q^\top\mu+R$. At least $m$ scored candidates strictly outrank each skipped key. Strictness preserves tie ordering.
+\end{proof}
+The best score suffices only for $m=1$. For $m=2$, after scores $.95,.10$, a singleton cluster at $.90$ with radius zero must still be searched. These are feasible unit-key scores with $q=(1,0)^\top$ and $a=(s,\sqrt{1-s^2})^\top$.
+The implementation shortlists by center ranks, not certified radii. Its search is approximate, with possible misses; worst-case shortlisted size can be the full archive.
+
+For scores $s_i$, temperature scale $\lambda>0$, let $w_i=\exp(\lambda(s_i-s_{\max}))/\sum_j\exp(\lambda(s_j-s_{\max}))$, $\bar b=\sum_iw_i\tilde b_i$. SDA+ uses
+\begin{equation}
+r_+(q)=(1-g)S^\top q+g\bar b,\quad 0\le g\le1 .
+\label{eq:plus}
+\end{equation}
+This is a convex mixture, not SDA-5 residual correction.
+\begin{theorem}[Mixture error bound]
+For any target $y$,
+\begin{align*}
+\norm{r_+(q)-y}^2
+\le{}&(1-g)\norm{S^\top q-y}^2\\
+&+g\sum_iw_i\norm{\tilde b_i-y}^2 .
+\end{align*}
+\end{theorem}
+\begin{proof}
+For nonnegative weights summing to one, expansion gives
+$\sum_iw_i\norm{u_i}^2-\norm{\sum_iw_iu_i}^2
+=\frac12\sum_{i,j}w_iw_j\norm{u_i-u_j}^2\ge0$.
+Apply to the archive and then the state--archive mixture.
+\end{proof}
+The mixture need not beat its best component. With one selected record, $g=1$ and accurate decoded value, recall is exact. With two orthogonal keys $(1,0),(0,1)$, values $1,0$, exact query $(1,0)$, $g=1,\lambda=1$, output is $e/(e+1)<1$.
+\begin{theorem}[Softmax concentration]
+If the unique maximum score exceeds every other score by at least $\Delta>0$,
+\[
+w_\star\ge[1+(m-1)e^{-\lambda\Delta}]^{-1}.
+\]
+\end{theorem}
+\begin{proof}
+The largest numerator is one after subtracting the maximum. Each other numerator is at most $e^{-\lambda\Delta}$. Bound the denominator.
+\end{proof}
+If other values differ from the target decoded value by at most $D_v$, then $\norm{\bar b-\tilde b_\star}\le(1-w_\star)D_v$ by the triangle inequality. Concentration alone does not prove finite-temperature exact recall.
+
+\section{Memory and work}
+\begin{theorem}[Dense-state and archive costs]
+With $a$-byte scalars, SDA-5's main preallocated arrays occupy $a[dp+B(d+p)]$ bytes. Worst-case write complexity is $O(dp+Bd+d+p)$ and read complexity $O(dp+Bd)$.
+\end{theorem}
+\begin{proof}
+Count the state and the two archive arrays. State projection and outer-product update require $O(dp)$; matching scans $B$ length-$d$ keys. Slot assignment costs $O(d+p)$. A read includes state projection, scan, and an optional additional projection for correction.
+\end{proof}
+Metadata and workspace are excluded. Fixed $B$ yields linear work in sequence length; $B$ proportional to $N$ can yield $O(N^2d)$ cumulative score work. The whole hybrid is not unconditionally linear-time or constant-memory exact recall.
+\begin{theorem}[Tiled exhaustive read]
+Partition query and archive axes into tiles of sizes $b_q,b_a$. Merging tile maxima with a consistent tie rule equals exhaustive selection in exact arithmetic. Pairwise score workspace is at most $b_qb_a$ scalars.
+\end{theorem}
+\begin{proof}
+The maximum over a union equals the maximum of its component maxima; lexicographic score/storage-order selection preserves ties. All tiles are scanned, so $Q$ queries still require $O(QBd)$ dot-product work.
+\end{proof}
+Input/output, diagnostics, and other temporaries are additional. Reliably rejected tiles can omit runner-up diagnostics, not maximum score evaluation. Scalar fallbacks protect numerical boundaries without promising bitwise agreement.
+\begin{theorem}[Logical versus allocated SDA+ payload]
+Quantization to $r$ bits, state scalar width $a$ and scale width $s_b$ give logical bytes per slot
+\begin{align}
+L_{\mathrm{exact}}&=(d+p)r/8+2s_b+da,\nonumber\\
+L_{\mathrm{compact}}&=(d+p)r/8+2s_b+8 .
+\end{align}
+Unquantized slots use $(d+p)a$ bytes without duplicate original-key metadata.
+\end{theorem}
+\begin{proof}
+Count $(d+p)r$ code bits, two scales and either $d$ original scalars or one eight-byte fingerprint. This assumes ideal continuous packing; actual code arrays use int8 even for int4.
+\end{proof}
+For $d=p=64$, $a=s_b=4$, $r=4$, the exact/compact logical sizes are 328/80 B, actual slot arrays 392/144 B. Add $Cd\,a$ center bytes and normally four bytes per member ID (eight at very large capacity). Persistent allocation includes unused slots; the state array exists even when disabled, whereas the logical cost excludes disabled state.
+
+For given clustering parameters the predicted logical cost is nondecreasing in capacity (cluster count, activation and ID width do not decrease). Hence binary search retrieves the maximum affordable integer. A budget below mandatory state cost is infeasible; logical budgeting is not peak RSS.
+
+Center comparisons cost $O(Cd)$ and $J$ shortlisted keys require $O(Jd)$ plus top-selection and mixing. Index rebuild with $I$ iterations has $O(IBCd)$ dot-product work plus $O(B\log B)$ sorting, and may occur on the first read after a write. Compact fingerprints are scanned linearly, not via an unaccounted constant-time dictionary.
+\section{SDA-SoftChunk: triangular writes}
+Let a chunk have length $c$, input state $S_{\rm in}$, row-key matrix $K\in\R^{c\times d}$ and row-value matrix $V\in\R^{c\times p}$. The algebra below need not assume unit keys.
+\begin{theorem}[Exact chunk equivalence]
+For update vectors $u_i=\beta(v_i-S_{i-1}^\top k_i)$, let $U$ contain $u_i^\top$ as rows. Define $L=I_c+\beta\tril(KK^\top,-1)$. Then
+\begin{align}
+LU&=\beta(V-KS_{\rm in}), \nonumber\\
+S_{\rm out}&=S_{\rm in}+K^\top U .
+\label{eq:chunk}
+\end{align}
+The triangular system has a unique solution.
+\end{theorem}
+\begin{proof}
+Unroll sequential writes:
+$S_{i-1}=S_{\rm in}+\sum_{j<i}k_ju_j^\top$.
+Substituting into $u_i$ and moving unknown previous terms to the left gives
+\begin{align*}
+u_i^\top+\beta\sum_{j<i}(k_i^\top k_j)u_j^\top
+=\beta(v_i^\top-k_i^\top S_{\rm in}) .
+\end{align*}
+Stack these equations to obtain $LU=\beta(V-KS_{\rm in})$. The unit lower-triangular matrix has ones on the diagonal; forward substitution uniquely determines each row from preceding rows. The solution must therefore equal the sequential increments. Summing them gives $S_{\rm out}=S_{\rm in}+K^\top U$.
+\end{proof}
+\begin{corollary}
+Any partition into chunks yields the same final real-valued state. A masked row $k_i=v_i=0$ has zero update and no dot products with other rows.
+\end{corollary}
+\begin{proof}
+Induct over chunk boundaries using Theorem 23. A zero row makes $u_i=0$ by definition, and all cross-products involving its key vanish, so deleting it leaves the remaining state unchanged.
+\end{proof}
+The implementation uses a unit-triangular solver and does not materialize every prefix state. Equivalence in real arithmetic is not bitwise equivalence for different floating-point evaluation orders; triangular conditioning depends on keys and chunk length.
+\begin{theorem}[Chunk cost]
+One chunk requires $O(c^2d)$ for the Gram matrix, $O(cdp)$ for $KS_{\rm in}$, $O(c^2p)$ for the triangular solve, and $O(cdp)$ for $K^\top U$. At fixed chunk length the full stream has an upper bound
+\[
+O\big(Ndp+Nc(d+p)\big)
+\]
+and a Gram workspace of $O(c^2)$.
+\end{theorem}
+\begin{proof}
+Count row--column products in each matrix multiplication. Forward substitution processes at most $c(c-1)/2$ preceding coefficients per right-hand side. Multiply by approximately $N/c$ chunks.
+\end{proof}
+The final-state calculation does not explicitly store $O(Ndp)$ prefix states. Training autograd storage and archive readout still incur costs, including $O(NBd)$ for all $N$ queries against $B$ records.
+\begin{theorem}[Differentiation through triangular solve]
+For $LU=R$ with unit lower-triangular $L$,
+\[
+dU=L^{-1}(dR-dL\,U).
+\]
+For loss $\ell$, let $G=\partial\ell/\partial U$ and $W=L^{-\top}G$. Then the gradients with respect to $R,L$ are $W$ and $-WU^\top$, restricted to free elements of $L$.
+\end{theorem}
+\begin{proof}
+Differentiate $LU=R$ by the product rule and multiply by $L^{-1}$. For the Frobenius inner product,
+\begin{align*}
+d\ell&=\ip G{L^{-1}(dR-dL\,U)}_\F\\
+&=\ip W{dR}_\F-\ip{WU^\top}{dL}_\F.
+\end{align*}
+The second identity follows either by the definition of transpose or by expanding $\sum_{i,j,k}W_{ik}dL_{ij}U_{jk}$. Fixed diagonal entries are not free variables. The chain rule propagates these derivatives through $R,L$ to $K,V,S_{\rm in}$.
+\end{proof}
+This establishes the differentiable operation for the stated domain, not numerical gradients for every finite representation.
+
+\begin{definition}[Trainable soft residual read]
+Use a sampled position-based archive with valid index set $I$. Write $g=g_{\rm raw}(q)\ind_{\{I\ne\varnothing\}}$ throughout this definition and Theorem 26, with $g_{\rm raw}\in[0,1]$. When $I=\varnothing$ set both means to zero and skip softmax. Otherwise let
+$w_i(q)=\softmax_{i\in I}(\lambda q^\top a_i)$,
+$\bar a=\sum_iw_ia_i$ and $\bar b=\sum_iw_ib_i$.
+With $S=S_N$ and the effective gate, define
+\begin{align}
+r_{\rm sc}(q)&=S^\top q+g(q)(\bar b-S^\top\bar a)\nonumber\\
+&=S^\top(q-g\bar a)+g\bar b .
+\label{eq:softchunk}
+\end{align}
+An empty or wholly invalid archive yields zero correction.
+\end{definition}
+\begin{theorem}[Soft residual recovery, bound, and derivatives]
+If $g=1,\bar a=q,\bar b=y$, then $r_{\rm sc}(q)=y$. In general,
+\begin{align}
+\norm{r_{\rm sc}(q)-y}&\le(1-g)\norm{S^\top q-y}\nonumber\\
+&+g\sum_iw_i\big(\norm{b_i-y}+
+\norm S_2\norm{q-a_i}\big).
+\end{align}
+For a fixed nonempty valid set, with $z_i=\lambda q^\top a_i$,
+$\partial w_i/\partial z_j=w_i(\ind_{i=j}-w_j)$.
+For $g_{\rm raw}=\sigma(h)$ the derivative of the effective gate is $\ind_{\{I\ne\varnothing\}}\sigma(h)(1-\sigma(h))$.
+\end{theorem}
+\begin{proof}
+The exact case follows by substitution. For an empty set the inequality is equality since $g=0$. Otherwise rewrite \eqref{eq:softchunk} as $(1-g)S^\top q+g\sum_i w_i[b_i+S^\top(q-a_i)]$; subtract $y$ using the unit weight sum and apply triangle and induced norm inequalities. The softmax derivative follows from differentiating $e^{z_i}/\sum_j e^{z_j}$; the sigmoid derivative follows from differentiating $1/(1+e^{-h})$. Other derivatives follow by the chain rule.
+\end{proof}
+The raw sigmoid lies strictly between zero and one at finite logit. Using the raw gate in the bound fails for $I=\varnothing$, $S=q=1$, $y=0$, $g_{\rm raw}=1/2$, which would require $1\le 1/2$. For empty or wholly masked archives the correction is defined to vanish; no correction gradient is passed under fixed masks and finite ordinary arithmetic. Discrete position selection, random draws, and masks are not differentiable simply because the read uses a softmax. Duplicated keys at different positions are mixed rather than overwritten.
+
+\paragraph{Noncausality witness.}
+With scalar keys both equal to one, $\beta=1$, initial state zero, capacity zero and query one at the first position, varying the second value from zero to one varies the final state and first read from zero to one. Therefore final-state read-after-write is noncausal. An autoregressive model would require causal prefix states and archive scheduling or masking; the present SoftChunkMixer does not establish this property.
+
+\paragraph{Causal reference construction.}
+Use a prefix archive and gate at each query. Form $z_i=q_i-g_i\bar a_i$, stack the $z_i^\top$ into $Z$ and value means into $\bar B$. With the increments of Theorem 23 and $D_g=\operatorname{diag}(g_i)$ the chunk outputs are
+\[
+Y=ZS_{\rm in}+\operatorname{tril}(ZK^\top,h)U+D_g\bar B .
+\]
+Here $h=-1$ reads before the write and $h=0$ after it. Indeed row $i$ adds $(z_i^\top k_j)u_j^\top$ exactly for $j\le i+h$. Forward substitution uses no later writes. Queries must themselves be causal, and the gate and archive must obey the same schedule. Merely masking the product cannot repair a future-dependent archive. The supplied NumPy check implements both schedules separately from the original mixer.
+
+\section{SDA-Linear: block states}
+Let $d=mb$ with $m$ blocks of width $b$ and key, query, and value dimension $d$. State $S^{(a)}\in\R^{b\times b}$ is defined for each block, with
+\begin{align}
+F_S(q)_a&=(S^{(a)})^\top q_a,\nonumber\\
+S'^{(a)}&=S^{(a)}+\beta k_a
+(v_a-(S^{(a)})^\top k_a)^\top .
+\end{align}
+
+\begin{theorem}[Block error and normalization]
+In each block,
+\[
+e'_a=(1-\beta\norm{k_a}_2^2)e_a.
+\]
+The block error norm is nonincreasing for $0\le\beta\norm{k_a}^2\le2$. Exact immediate recovery at $\beta=1$ follows if every key block has unit norm.
+\end{theorem}
+\begin{proof}
+Apply Theorem 1 independently to each block. The scalar factor has absolute value at most one under the stated interval and is zero under unit block normalization at $\beta=1$.
+\end{proof}
+\begin{counterexample}[Global normalization is insufficient]
+Two scalar blocks, $k=(3/5,4/5)$, $v=(1,1)$, $S_0=0$, $\beta=1$: the globally unit key gives output $(9/25,16/25)$, neither component equal to one. A zero block produces no update and cannot be normalized.
+\end{counterexample}
+\begin{theorem}[Block residual fusion and coordinate-visit count]
+For an already selected pair $(a,b_v)$ and gate $g$,
+\[
+F_S(q)+g(b_v-F_S(a))=F_S(q-ga)+gb_v.
+\]
+A single traversal of the block state and a single dot-product pass over $c_s$ already shortlisted keys visit $mb^2+c_smb=d(b+c_s)$ coordinate pairs.
+\end{theorem}
+\begin{proof}
+Each block implements a linear map, so distributivity gives the first identity. For the count, the state has $m$ blocks of $b^2$ entries and each candidate has $mb$ coordinates. Add their counts.
+\end{proof}
+At $m=16,b=4,c_s=4$ the count is 512 visits. Fixed block width and shortlist size make this count linear in $d$; it is not a complete operation or wall-time bound. It excludes candidate generation, updates, archive memory, and other projections. Block diagonality prevents dense cross-block mappings; for two scalar blocks, a coordinate swap is impossible because each output depends only on its own input. The theorem does not convert the dense reference into a proven block implementation.
+
+\section{Chunk stability and expected recall error}
+\label{sec:risk}
+\subsection{A bound independent of chunk length}
+\begin{theorem}[Inverse norm for unit keys]
+Let $K$ have unit rows and let $L=I+\beta\operatorname{tril}(KK^\top,-1)$ be the chunk matrix. For $0<\beta\leq1$,
+\[
+ \|L^{-1}\|_2\leq (1-\beta/2)^{-1}\leq 2.
+\]
+\end{theorem}
+\begin{proof}
+The unit diagonal of $KK^\top$ gives $L+L^\top=(2-\beta)I+\beta KK^\top$. Thus
+\[
+ \|x\|_2\|Lx\|_2\geq x^\top Lx
+ =(1-\beta/2)\|x\|_2^2+\tfrac{\beta}{2}\|K^\top x\|_2^2.
+\]
+Take $x=L^{-1}y$ and divide for $x\ne0$.
+\end{proof}
+This controls amplification of additive errors in the right-hand side for a fixed $L$. The condition number also involves $\|L\|_2$, which can grow with chunk length.
+
+\subsection{Expected recall error after a finite stream}
+An archive can answer exact hits directly. Should those same records also consume capacity in the delta state? We can answer this question quantitatively for a spherical input model.
+
+Fix $N\geq1$. Draw keys independently and uniformly on the unit sphere in $\mathbb{R}^d$. Fix $W\in\mathbb{R}^{d\times p}$ and let
+\[
+ v_i=W^\top k_i+\epsilon_i,\qquad
+ r=\sigma_\epsilon^2=\mathbb{E}\|\epsilon_i\|_2^2/p .
+\]
+The noises are independent and identically distributed, centered, independent of all keys, with finite second moment. Correlation within each noise vector is allowed. The average value variance is $\sigma_v^2=\|W\|_F^2/(dp)+r$. Random $W$ independent of keys and noise can be handled by conditioning. Start at $S_0=0$ and use a fixed $\beta$ for every write. After all writes, independently query a uniform position $J$ with $q=k_J$. Define
+\[
+ R_N=\mathbb{E}\|S_N^\top k_J-v_J\|_2^2/p .
+\]
+The target is a training record. Ignoring the covariance with its noise would overestimate the error when $r>0$.
+
+\begin{theorem}[Exact mean reconstruction risk]
+\label{thm:finite-risk}
+Put $\gamma=\beta^2/[d(d+2)]$ and $\alpha=1-2\beta/d+2\gamma$. Initialize $m_0=\|W\|_F^2/p$, $A_0=U_0=0$. For $i=1,\ldots,N$, compute
+\begin{align*}
+ m_i&=\left(1-\frac{\beta(2-\beta)}d\right)m_{i-1}+\beta^2 r,\\
+ A_i&=(1-\beta/d)A_{i-1}+\beta r,\\
+ U_i&=\alpha U_{i-1}+(i-1)(\gamma m_{i-1}+\beta^2r/d)\\
+    &\quad +(1-\beta)^2m_{i-1}/d+\beta^2r.
+\end{align*}
+Then
+\[
+ \boxed{\displaystyle R_N=r+\frac{U_N-2A_N}{N}.}
+\]
+\end{theorem}
+\begin{proof}
+Let $E_i=S_i-W$, $z_{ij}=E_i^\top k_j$ and define
+\begin{align*}
+ m_i&=\mathbb{E}\|E_i\|_F^2/p,\\
+ A_i&=\sum_{j\leq i}\mathbb{E}\langle z_{ij},\epsilon_j\rangle/p,\\
+ U_i&=\sum_{j\leq i}\mathbb{E}\|z_{ij}\|_2^2/p.
+\end{align*}
+Expanding the squared error gives the displayed formula for $R_N$. Conditional on the past, write $k=k_i$ and $E=E_{i-1}$. The update is
+\[
+ E_i=(I-\beta kk^\top)E+\beta k\epsilon_i^\top .
+\]
+Using $\mathbb{E}kk^\top=I/d$, the zero noise mean and $\|k\|_2=1$ gives the recursion for $m_i$. For $j<i$, the conditional mean of $z_{ij}$ is $(1-\beta/d)z_{i-1,j}$. For the current record,
+\[
+ z_{ii}=(1-\beta)E^\top k+\beta\epsilon_i.
+\]
+These facts give $A_i$ and the last two terms of $U_i$.
+
+For a fixed unit $u$ and any $x$, spherical symmetry gives
+\[
+ \mathbb{E}[(u^\top k)^2(x^\top k)^2]
+ =\frac{\|x\|_2^2+2(u^\top x)^2}{d(d+2)} .
+\]
+Indeed, rotate $u$ to the first axis. Odd terms vanish by reflection. For $d\ge2$, write $a=\mathbb{E}x_1^4$ and $b=\mathbb{E}x_1^2x_2^2$ for coordinates $x_1,x_2$ of $k$. Rotation by $45^\circ$ gives $a=(2a+6b)/4$, while $1=da+d(d-1)b$. Substitution proves the identity. In dimension one it follows directly. Apply it to $u=k_j$, $j<i$, and each column $x$ of $E$. Squaring the update and averaging over the fresh pair gives
+\begin{align*}
+ \mathbb{E}[\|z_{ij}\|_2^2\mid\mathrm{past}]
+ &=\alpha\|z_{i-1,j}\|_2^2+\gamma\|E\|_F^2\\
+ &\quad+\beta^2pr/d.
+\end{align*}
+Sum over the $i-1$ old records and add the current record.
+\end{proof}
+
+\subsection{Which records should update the state?}
+Let $0\leq B\leq N$ and $M=N-B$. Use a uniform size-$B$ subset independent of the data. Assume an ideal read that returns $v_J$ on a retained position and $S^\top k_J$ otherwise. This assumption removes false accepts, rejections of true hits and ambiguous keys. The results below concern expected per-coordinate MSE.
+
+\begin{corollary}[Projection bound for a state trained on all records]
+If the final state is independent of the subset given the data, the ideal read has risk at least
+\[
+ \frac{M}{N}\,r(1-d/N)_+,\qquad (x)_+=\max(x,0).
+\]
+For the delta update on all records its risk is exactly $(M/N)R_N$.
+\end{corollary}
+\begin{proof}
+Each position misses with probability $M/N$ independently of the fitted state conditional on the data. Thus risk equals $M/N$ times the mean error over all records. Stack the data in row matrices $K,V$ and let $P$ project orthogonally onto the column space of $K$. For any fitted $S$,
+\[
+ \|KS-V\|_F^2\geq\|(I-P)V\|_F^2.
+\]
+The projection removes $KW$. Conditional on $K$, the expected squared norm on the right is $pr(N-\operatorname{rank}K)$ by independence across noise rows. Divide by $Np$ and use $\operatorname{rank}K\leq\min(N,d)$.
+\end{proof}
+
+\begin{corollary}[Writing only discarded records]
+Run position-based reservoir sampling without rewrites. On rejection write the incoming record to the state. On replacement write the evicted record instead. Do nothing to the state while filling the archive. For $M>0$ the resulting ideal risk is
+\[
+ \boxed{\displaystyle \frac{M}{N}R_M\ \geq\
+ \frac{M}{N}\,r(1-d/M)_+.}
+\]
+For $M=0$ the risk is zero. The lower bound applies to any linear fallback on this same subset, even if fitting uses its membership.
+\end{corollary}
+\begin{proof}
+Every unretained position reaches the state exactly once. Conditional on all reservoir draws, the list of discarded indices in update order is fixed and distinct. Its records therefore have the same joint distribution as a fresh stream of length $M$. Given a miss, the target is uniform on that list. Apply Theorem~\ref{thm:finite-risk} and repeat the projection argument using only these $M$ rows.
+\end{proof}
+
+\begin{table}[t]
+\centering
+\caption{Expected MSE under ideal selection. All and Discard use $\beta=0.05$. Scaled uses only discards with $\beta=\min(1,1.2d/M)$. KV uses the same byte ceiling and a zero fallback.}
+\label{tab:oracle-risk}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rcccc}
+\toprule
+$N$ & KV & All & Discard & Scaled\\
+\midrule
+128  & .421875 & .459614 & .455655 & .347727\\
+512  & .480469 & .475948 & .466265 & .449810\\
+2048 & .495117 & .497808 & .487360 & .486869\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{A matched budget.}
+Table~\ref{tab:oracle-risk} uses $W=0$, $r=1$, $d=32$, $p=16$ and $B=N/2$. At equal scalar width, dropping the $d\times p$ state permits $\lfloor dp/(d+p)\rfloor=10$ extra key--value pairs, giving KV risk $(M-10)/N$ here. These are rounded expectations from the recurrence. At $N=512$ the expected improvement for all writes at rate $0.05$ is only $0.00452$. The scaled rate illustrates sensitivity to stream length and assumes a known horizon. It carries no optimality guarantee. A separate control must change only the rate to isolate the effect of routing. No ordering among methods follows for noisy queries, nonuniform targets or repeated-key rewrites.
+
+\section{Proof Method and Verification}
+Each proof starts from explicit dimensions, admissible domains, and quantifiers. Algebraic identities are derived by expansion; convergence uses a nonexpansive energy identity and compactness; reservoir guarantees use exact counting and induction; quantization and mixtures use norm bounds and convexity; chunk equivalence follows from a uniquely solvable triangular system. The finite checks below complement rather than replace those arguments.
+
+\begin{table*}[t]
+\centering
+\caption{Proof dependencies of the original variants. Each result is conditional on its stated hypotheses.}
+\label{tab:proofmap}
+\small
+\begin{tabularx}{\textwidth}{@{}l l X X@{}}
+\toprule
+Domain & Results & Core argument & Not guaranteed \\
+\midrule
+Dense update & Thms. 1--6 & Gradient, projector identity, spanning cycle, column space & Universal preservation, linguistic generalization \\
+Hard archive & Thms. 7--10 & Distributivity, norm bounds, separation, square expansion & Truth of incorrectly selected values \\
+Reservoir & Thms. 11--13 & Finite-set induction and conditional expectation & Uniformity with rewrites \\
+Numerics & Thms. 14--15 & Chord identity and scaling & Global binary equivalence or transactional safety \\
+SDA+ & Thms. 16--19, Lemma 1 & Rounding, finite codes, convexity, margin & ANN completeness, universal exactness \\
+Costs & Thms. 20--22 & Shape and operation counting & Process RSS and universal latency \\
+SoftChunk & Thms. 23--26 & Triangular solve, differentiation & Causality, gradients through discrete sampling \\
+SDA-Linear & Thms. 27--28 & Block decomposition and counting & Candidate-generation cost, arbitrary dense maps \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\paragraph{Formal coverage.}
+The repository includes \texttt{formal/sda-linear/SDA\_Linear.lean}, with nine finite-dimensional real-arithmetic statements: block residual, nonexpansion, unit-block recovery, exact selected recall, miss fallback, fused readout, a counterexample to global normalization, symbolic coordinate count, and its concrete specialization. These correspond to portions of Theorems 7, 27, 28 and Counterexample 4. The present run did not execute Lean: the source is included but no new machine-proof certification is asserted. To check the existing file independently, use Lean 4.19.0 with Mathlib v4.19.0 and run \texttt{lake env lean -DwarningAsError=true} on the file. Inspect admissions, axiom dependencies and statement correspondence. The remaining results are analytical arguments or implementation contracts. No new Lean certification is claimed.
+
+\section{Reproduction of the original study}
+\subsection{Synthetic associative recall}
+The reproduced repository study generates 32-dimensional keys from independent standard normals and normalizes them; 16-dimensional values are independent standard normals. Sequence lengths $N\in\{128,512,2048\}$, 128 queries per seed, retention fractions $\rho\in\{0.1,0.25,0.5,1\}$ and noise levels $\sigma\in\{0,0.4,1\}$ are swept. For uniformly selected earlier target position $J$ and independent standard normal $z$,
+$q=\mathcal N(k_J+\sigma z/\sqrt{32})$.
+A uniformly permuted subset of the prescribed capacity is shared by all same-archive baselines. This has the same subset distribution as the no-rewrite reservoir, not necessarily its slot order.
+
+Development seeds 20250001--20250008 are used to select rates and thresholds; evaluation seeds 20261023--20261038 are separate. Each seed uses the same keys, values, targets, noise, and archive for paired comparisons. Reconstruction error is
+\[
+\MSE=\frac1{128p}\sum_{j=1}^{128}
+\norm{\hat v_j-v_{J_j}}_2^2 .
+\]
+This is not a downstream language-model benchmark.
+
+\paragraph{Baselines.}
+Zero always returns zero. Delta state uses \eqref{eq:delta} alone. A channel-decay proxy multiplies row $i$ by
+$\alpha_i=\exp[-r c_i(1+\eta\sqrt d|k_i|)]$ with $c_i$ equally spaced from 0.5 to 1.5 before the delta step; $r,\eta$ and rate are dev-calibrated. The repository calls this a KDA-style proxy: it is untrained and is not the complete trained architecture. Indexed KV returns the selected value above threshold and zero on rejection. Archive softmax uses scale 32 across the same retained pairs; full KV softmax uses all pairs with the same scale. Calibrated SDA-5 uses $\beta=0.05,\tau=0.75$.
+
+\begin{table}[t]
+\centering
+\caption{Synthetic recall at $N=512,\sigma=0,\rho=0.5$; mean and standard error across 16 seeds. Memory is logical payload, not RSS.}
+\label{tab:mse}
+\scriptsize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Method & MSE $\pm$ SE & KiB \\
+\midrule
+SDA-5 (calibrated) & $0.4721\pm0.0099$ & 100 \\
+Indexed KV (zero) & $0.4962\pm0.0101$ & 96 \\
+Archive softmax & $0.7432\pm0.0155$ & 96 \\
+Channel-decay proxy & $0.9336\pm0.0098$ & 4 \\
+Delta state & $0.9301\pm0.0098$ & 4 \\
+Zero & $0.9786\pm0.0098$ & 0 \\
+Full KV softmax & $3.33\cdot10^{-10}$ & 192 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth,keepaspectratio]{baseline.pdf}
+\caption{Original comparison at 512 records. Parentheses give the payload in KiB. Error bars are standard errors.}
+\label{fig:pareto}
+\end{figure}
+
+Table~\ref{tab:mse} and Fig.~\ref{fig:pareto} show the memory--error trade-off. SDA-5 uses 25 times the nominal state/record memory of the channel-decay proxy; the gap cannot be attributed to the delta update alone. The paired improvement over the same archive with zero fallback is 0.0241, interval $[0.0217,0.0265]$ at $N=512$, and 0.0019, interval $[-0.0011,0.0050]$ at $N=2048$. Each interval is the repository's two-sided 95\% Student-$t$ interval using per-seed differences and 16 seeds. The longer sequence's interval includes zero.
+
+\paragraph{Failure condition.}
+At $N=512,\rho=1,\sigma=1$, calibrated SDA-5 MSE is 0.6654, while full-retention softmax is 0.0415. The hard gate accepts only about 29.6\% of queries despite high correct-neighbor selection. A threshold calibrated on lower noise and half retention need not transfer. This illustrates why Theorem 10 cannot be replaced by an unconditional gate-benefit claim.
+
+\subsection{Quantized archive capacity}
+On the repository's separate 64-dimensional key and value synthetic task, use int4, $N=16{,}384$, query noise 0.3, two seeds and 128 queries each. Exact and compact identity are compared using both ideal packed logical and actual persistent allocated-array budgets. Actual arrays use int8 codes. Table~\ref{tab:compact} includes the recorded logical conditions and the allocated conditions re-executed during preparation.
+
+\begin{table*}[t]
+\centering
+\caption{SDA+ identity ablation. Correct counts over 256 queries. Logical packing and allocated array memory are different budget definitions.}
+\label{tab:compact}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Budget definition & KiB & Exact capacity & Compact capacity & Exact correct & Compact correct\\
+\midrule
+Logical packed & 272 & 768 & 2,956 & 17/256 & 41/256 \\
+Logical packed & 2,064 & 6,255 & 16,384 & 97/256 & 256/256 \\
+Persistent allocated arrays & 272 & 645 & 1,700 & 17/256 & 24/256 \\
+Persistent allocated arrays & 2,064 & 5,249 & 13,965 & 96/256 & 219/256 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+At 2,064 KiB of allocated arrays, correctness is 37.5\% versus 85.55\%. The eight allocated-budget runs match the stored records in all non-timing fields. In these conditions, all correct targets were retained and all evicted targets were incorrect. The gain therefore principally reflects capacity rather than an isolated benefit of the state, gate, or top-$m$ operation. The 256/256 logical result must not be confused with actual allocation. The historical scale-rewrite test also recorded 86 compact misses among 600 FP32 rewrites versus zero for exact identity under those inputs. Compact identity intentionally sacrifices the continuous matching contract.
+
+\subsection{Exploratory trainable encoder results}
+The repository's small noncausal SoftChunk pilot used three seeds, width 32, one layer and 256 updates. Mean accuracy was 21.50\% versus 18.40\% for the channel-decay encoder on the reduced ListOps task, and 14.53\% versus 14.07\% on grayscale image sequences. The archive-only ListOps ablation actually attained 22.10\%. These are previously inspected data subsets, not an untouched confirmatory benchmark; this manuscript does not rerun these training experiments. They do not establish general superiority, GPU efficiency or language generation quality.
+
+\section{Allocating a fixed budget}
+\label{sec:matched}
+\subsection{First control: add the missing bytes}
+Each FP64 record occupies $8(32+16)=384$ bytes. A state occupies $8(32)(16)=4{,}096$ bytes. An archive that gives up the state can add ten positions, leaving 256 bytes unused. We use the next ten positions of the original permutation. With $\rho=1/2$, zero query noise and the original threshold, Table~\ref{tab:old} reproduces the previous advantage only against a smaller archive. At $N=512$ the new interval includes zero. This is compatible with the small positive ideal expectation in Table~\ref{tab:oracle-risk}.
+
+\begin{table}[t]
+\centering\small
+\caption{Original 16 seeds. The last column gives a paired 95\% interval for larger KV minus SDA-5. Lower MSE is better.}
+\label{tab:old}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+$N$&SDA-5&KV $B$&KV $B+10$&Interval\\ \midrule
+128&.45786&.49790&.41974&$[-.0505,-.0257]$\\
+512&.47213&.49620&.47190&$[-.0098,.0093]$\\
+2048&.52067&.52262&.51685&$[-.0079,.0002]$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{A one-pass update and a final fit}
+Fix $B=N/2$. Fill the archive. At position $t>B$, draw $j$ uniformly from $1,\ldots,t$. For $j\le B$, apply the delta rule to the old record in slot $j$ before overwriting that slot. For $j>B$, apply the rule to the new record and leave the archive unchanged. Each write updates the state at most once. The number of updates is exactly $N-B$. No record is updated twice. This rule applies to positions without rewrites. The implementation uses one pass over the writes and one optional fit on the final archive. Interleaved querying after a final fit would require a new scheduling rule.
+
+For archive matrices $X,V_A$ and a fallback state $T$, the fitted state solves
+\[
+S_*=\arg\min_S \|XS-V_A\|_F^2+\lambda\|S-T\|_F^2.
+\]
+For $\lambda>0$ the normal equations give the unique solution
+\[
+ S_*=(X^\top X+\lambda I)^{-1}(X^\top V_A+\lambda T).
+\]
+The objective has a positive definite quadratic coefficient because $\|Xu\|^2+\lambda\|u\|^2>0$ for $u\ne0$. A separate no-fit option keeps $T$. We solve the system directly. The hybrid (P) uses the discard state as $T$ and overwrites it with $S_*$. The larger control (K) sets $T=0$, fits on $B+10$ retained pairs and can recompute the result at read time.
+
+\paragraph{What the budget counts.}
+At 128, 512 and 2,048 writes the hybrid arrays occupy 28, 100 and 388 KiB respectively. The larger control uses 0.25 KiB less in each case. Both methods share the same one-bit regime choice. Counts exclude fixed hyperparameters, generator state, indices used for evaluation, solver scratch and query workspaces. We count no persistent regression matrix for K. Caching it between batches would cost another 4 KiB. A fit takes $O(Bd^2+Bdp+d^3+d^2p)$ work and extra workspace. Equal payload does not imply equal peak memory, compute or latency.
+
+\subsection{Read rule and calibration}
+A high nearest-neighbor score may still be a false match. Let $s_1,s_2$ be the top two scores and $b_1$ the first value. The revised read uses
+\begin{align*}
+ g&=\operatorname{sigmoid}((s_1+w(s_1-s_2)-\tau)/h),\\
+ \hat v&=(1-g)S_*^\top q+g b_1.
+\end{align*}
+At $h=0$ use a nonnegative numerator as the acceptance criterion. This interpolates toward the selected value directly. It has no unconditional exact-hit guarantee. For a prediction $F$, correction $C$ and observable features $H$, Theorem 10 gives the conditional optimum
+\[
+ g^*=\clip_{[0,1]}\frac{\mathbb E[\ip{Y-F}{C}\mid H]}
+                              {\mathbb E[\norm C^2\mid H]} .
+\]
+This follows by minimizing the conditional quadratic when the denominator is positive. When it vanishes, $C=0$ almost surely conditionally and every gate is optimal. Our grid search constrains the gate and need not attain this optimum.
+
+\paragraph{Data model.}
+For each stream draw independent standard Gaussian matrices $W_0$ and $E$, independent of the spherical keys, and set
+\[
+V=\sqrt a\,KW_0+\sqrt{1-a}\,E.
+\]
+The linear variance fraction $a$ is 0 or 0.8. Each coordinate has unconditional variance one. New queries corrupt keys as in the original study. Targets are previously written records. Thus even the structured task measures reconstruction within a stream. The model does not receive the true fraction at test time. On the first $B$ pairs $(x_i,y_i)$, before the first discard, estimate
+\[
+\widehat a=\frac{d}{p B(B-1)}
+\sum_{i\ne j}(x_i^\top x_j)(y_i^\top y_j).
+\]
+In expectation over $W_0,E$, the second inner product given the keys has mean $pa(x_i^\top x_j)$ for $i\ne j$. The squared key inner product has expectation $1/d$. Thus the estimate is unbiased. Both methods select the high-signal settings when $\widehat a\ge0.4$. This two-regime rule assumes the data family and a known horizon.
+
+\paragraph{Pairing.}
+To couple controls we extend the uniform reservoir by ten positions sampled uniformly from its complement. Every larger subset has the same number of size-$B$ subsets, hence this also gives a uniform archive. Stored indices and discarded order allow independent offline checks. A separate streaming implementation reproduces the archive and fitted hybrid state within $10^{-12}$ on all 448 first-evaluation streams, including the intermediate signal stress case. No discarded list is needed by the streaming hybrid.
+
+\paragraph{Iterations.}
+Using seeds 731000--731015, minimize mean MSE over $\sigma\in\{0,0.4,1\}$ per length and signal regime. R0 uses the SDA-5 equations and original settings on the new reservoir streams. R1 changes the read only. We then tune the write rate separately for all writes (R1t) and discarded records (R2). P adds the optional fit, refines the gate and reselects the fit penalty. K receives its own gate and penalty searches. The first gate grid has 336 combinations, including hard thresholds. The second has 460 positive-temperature choices. There are 13 rates and 15 fit choices including no fit. Each stage makes a finite conditional search. The package records all grids and selected parameters.
+
+\begin{table*}[t]
+\centering
+\caption{First holdout. Mean reconstruction MSE over the three calibrated noise levels. The last columns give K minus P and a pointwise paired 95\% interval. Positive differences favor P. Each row uses 64 seeds.}
+\label{tab:new}
+\small
+\begin{tabular}{@{}rrccccccrr@{}}
+\toprule
+$N$ & $a$ & R0 & R1 & R1t & R2 & P & K & Gain & 95\% interval\\
+\midrule
+128&0&.56680&.47104&.43263&.36990&.37012&.42944&.05933&[.05109,.06757]\\
+128&.8&.45045&.36128&.19176&.17968&.17542&.20943&.03402&[.03068,.03736]\\
+512&0&.59930&.51331&.51300&.49332&.49317&.51115&.01798&[.01391,.02205]\\
+512&.8&.30720&.24044&.20446&.20125&.19984&.21186&.01202&[.01012,.01393]\\
+2048&0&.61288&.53397&.52923&.52420&.52478&.53138&.00659&[.00502,.00817]\\
+2048&.8&.30520&.22074&.21869&.21809&.21797&.22005&.00208&[.00130,.00285]\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{First holdout and ablations}
+Before opening seeds 931000--931063 we fixed the configurations, six contrasts and stress tests in the local protocol. For each seed we average 128 queries at each of the three noise levels, sharing targets and noise directions across methods and levels. The paired unit is one seed. For mean difference $\bar D$ and seed standard deviation $s_D$, the interval is $\bar D\pm t_{.975,63}s_D/8$. We apply the Holm step-down procedure to six two-sided paired $t$ tests. Sort the $p$ values and compare the $i$th to $0.05/(7-i)$ until the first failure. The largest adjusted $p$ is $1.31\times10^{-6}$ after rounding upward. Intervals are marginal and rely on the usual sampling approximation. The protocols were stored locally, without external preregistration.
+
+\paragraph{Routing matters.}
+At $N=512$ with independent values, holding the R2 gate and rate ($\beta=.12$) fixed, all writes score $.51798$ versus $.49332$ for discarded records alone. The paired improvement is $.02466$ with interval $[.02295,.02637]$. Even after independently tuning the all-write rate, the difference is $.01968$. For structured values the corresponding differences are $.01078$ and $.00321$. With independent values P chooses no final fit at all three lengths. With structured values the gains from fitting versus a separately refined discard gate decline from $.00372$ to $.00108$ to $-.000008$. The last interval spans zero. P is not the best intermediate variant on every row.
+
+\paragraph{Failure analysis.}
+At $N=2048,a=.8,\sigma=1$, P scores $.38058$ versus $.37538$ for K. At $\sigma=1.5$, outside calibration, P loses to K on all six primary length--signal combinations. At $N=512,a=.4$ the selector splits evenly between the banks, and this separate stress case does favor P. Under full retention at $N=512,a=0,\sigma=1$, R0 accepts only $31.82\%$ despite $97.68\%$ nearest-neighbor accuracy. Its MSE is $.66658$, versus $.04884$ for always selecting the nearest and $.03795$ for full softmax. No memory savings are claimed for this control.
+
+\section{Revising the read under strong noise}
+\subsection{Candidate weights and the missing target}
+The failure at $\sigma=1.5$ prompted a second experiment. We now include that level in calibration and hold out fresh streams. Let $b$ denote the actual number of retained records for either method and $\mathcal S=\{0,.4,1,1.5\}$. For a single query use only the stored keys to assign candidate probabilities. For $\sigma>0$ define $c=\sqrt d/\sigma$ and
+\begin{align*}
+ L_\sigma(s)&=\frac{e^{-c^2/2}}{2^{d/2-1}\Gamma(d/2)}
+ \int_0^\infty u^{d-1}e^{-u^2/2+cus}\,du .
+\end{align*}
+Indeed, the noisy direction is that of a Gaussian with identity covariance and mean $c k_J$. In polar coordinates the density includes the radial factor $u^{d-1}$, and the ratio to the centered radial integral gives the stated likelihood ratio relative to a uniform direction. The centered integral follows by substituting $u^2/2$. A missing target is uniform after marginalizing its unobserved key. For a retained target use $s_i=q^\top x_i$. Equal position priors give weights $L_\sigma(s_i)$ for retained positions and total weight $N-b$ for a miss. These probabilities condition on the keys, before using the fitted matrix or any past query evidence.
+
+For $\sigma=0$, a matching direction is an atom in the ideal model, so return its value. Otherwise put $L_0=0$ for retained candidates. Code uses $s_i\ge1-10^{-12}$ as the exact-match test. For prior probabilities $\pi_\sigma$, put $l_i=\sum_\sigma\pi_\sigma L_\sigma(s_i)$ and use
+\[
+ \hat v=
+ \frac{\sum_i l_i v_i+(N-b)\bar c\,S_*^\top q}
+ {N-b+\sum_i l_i},\qquad
+ \bar c=\sum_\sigma\pi_\sigma c_\sigma .
+\]
+Here $c_\sigma$ is a separate fitted multiplier. On development misses regress the target onto the fallback prediction with no intercept, clip the scalar to $[0,2]$, and use zero for a zero denominator. This is a prediction rule, not a proof of Bayes optimality of the fallback. The blind rule uses uniform weights. A diagnostic with known noise uses the corresponding point mass. Numerical integration uses 400 midpoints on $[0,40]$ with interpolation of log ratios at 4,001 cosine points. All three positive levels share the same cosine domain.
+
+\begin{table}[t]
+\centering\small
+\caption{Second holdout at $\sigma=1.5$. The first pair uses the fixed gates. The second pair uses uniform noise priors. All four columns use the same 64 fresh seeds.}
+\label{tab:strong}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrcccc@{}}
+\toprule
+$N$ & $a$ & P & K & Blind P & Blind K\\\midrule
+128 &0&.73486&.69482&.65922&.62678\\
+128 &.8&.60613&.58910&.52797&.52043\\
+512 &0&.81716&.80965&.77297&.76586\\
+512 &.8&.67660&.67416&.61060&.61277\\
+2048 &0&.88040&.87477&.84434&.84151\\
+2048 &.8&.75684&.73848&.68484&.68431\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Scale fitting uses seeds 802000--802015, with evaluation on 971000--971063. The blind read lowers P's strong-noise MSE in all six cases, by $.03606$ to $.07816$. K also benefits. Blind P still loses on five of six point estimates (Table~\ref{tab:strong}). At zero noise the blind rule worsens P in every case. For example, at $N=512,a=.8$, MSE rises from $.10889$ to $.13052$. Assuming uniformly mixed noise when all queries share one level costs accuracy.
+
+\subsection{Using past queries without labels}
+For each method, compute the evidence
+\[
+ e_t(\sigma)=\frac{N-b+\sum_i L_\sigma(s_{ti})}{N}.
+\]
+At an exact hit take relative evidence $(1,0,0,0)$ in increasing noise order. For each query $t$ use at most the preceding 32 queries in the same stream, denoted by $H_t$. Under a common noise level, use a prior proportional to $\prod_{u\in H_t}e_u(\sigma)$. We use log space and replace $\log 0$ by $-1000$ for the atom. A repeated target can induce dependence through a missing key, so these products are approximations, not a claim of exact joint inference.
+
+On 32 new seeds (991000--991031), history reduces P's strong-noise MSE from $.67894$ to $.64635$ averaged over the six length--signal cells. When noise is drawn independently for each query from the four levels, history raises MSE from $.41993$ to $.66697$. An exact hit can bias subsequent reads toward zero noise even when the next query is very noisy.
+
+\paragraph{A second hypothesis for recent history.}
+We therefore combine a shared level with independently drawn levels, assigning both hypotheses equal prior odds. The respective likelihoods are
+\begin{align*}
+ A&=\tfrac14\sum_\sigma\prod_{u\in H_t}e_u(\sigma),\\
+ B'&=\prod_{u\in H_t}\left(\tfrac14\sum_\sigma e_u(\sigma)\right).
+\end{align*}
+Use the history prior with weight $A/(A+B')$ and the uniform prior otherwise, mixing the probabilities before the read. Both hypotheses start with the same uniform prior at an empty history. This rule never uses the current label or future queries.
+
+\begin{table}[t]
+\centering\small
+\caption{Final holdout. Mean MSE across six cells per seed, then 32 seeds. Uniform and History use P. Adaptive P and K combine the two hypotheses. Mixed draws a level independently for each query.}
+\label{tab:adapt}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Noise&Uniform&History&Adaptive P&Adaptive K\\\midrule
+0&.28527&.25859&.25877&.29180\\
+0.4&.30917&.28844&.28881&.31567\\
+1.0&.42071&.41855&.41841&.42397\\
+1.5&.68712&.65630&.65647&.65311\\
+Mixed&.42645&.67165&.42670&.44028\\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.97\textwidth]{comparisons.pdf}
+\caption{Effect of replacing ten KV slots with a delta state. Positive values favor P. Lines are pointwise paired 95\% intervals. Panel A averages three noise levels at each length and signal regime ($a=0$ or $.8$). Panel B averages the six length--signal cells by noise schedule on different seeds. Scales differ.}
+\label{fig:effects}
+\end{figure*}
+
+\paragraph{Final evaluation.}
+Table~\ref{tab:adapt} uses fresh seeds 997000--997031. For mixed noise the adaptive P rule reduces history-only MSE by $.24494$ (pointwise paired 95\% interval $[.23454,.25535]$), though uniform weights still do slightly better by $.00025$. Mean weight on a shared level is $.0265$ in the mixed case versus at least $.9700$ under each stationary condition. Adaptive P improves on adaptive K by $.01358$ for mixed levels, with interval $[.01093,.01623]$. Under sustained $\sigma=1.5$ it loses by $.00335$, with K minus P interval $[-.00586,-.00084]$. The tested history rules leave a capacity trade-off. Figure~\ref{fig:effects} distinguishes these pooled endpoints from the first holdout. The later intervals are exploratory and unadjusted. All rounds reset history at stream boundaries.
+
+\section{Reproducibility and Evidence Boundaries}
+At the pinned commit, the entire CPU test suite including the optional PyTorch path ran successfully. We independently reran the synthetic experiment and compared all 5,184 raw rows and the 324 summary and 288 paired-interval rows with the archived Version 2 CSV files; all fields in these files matched. The compact allocated-array experiment was also rerun, with all eight non-timing records matching. These are verified reproductions in the current preparation, not new trained-model results.
+
+\begin{table}[t]
+\centering
+\caption{Checks performed for this manuscript. Finite checks are not deductive general proofs.}
+\label{tab:checks}
+\small
+\begin{tabularx}{\columnwidth}{@{}X r@{}}
+\toprule
+Check & Result \\
+\midrule
+Repository test suite & 84/84 \\
+Symbolic polynomial identities & 3/3 \\
+Rational chunk equivalence & 120/120 \\
+Exact reservoir distributions & 35 cases \\
+Implementation witnesses & 6 \\
+Ideal quantization numerical checks & 1,536/1,536 \\
+Scalar/tiled read comparisons & 640 queries \\
+Maximum absolute tiled discrepancy & $6.66\cdot10^{-16}$ \\
+Synthetic raw rows reproduced & 5,184/5,184 \\
+Summary / paired result rows & 324 / 288 \\
+Allocated compact ablation rows & 8/8 (non-time) \\
+Empty and nonempty soft bounds & 720 \\
+Top-$m$ cluster comparisons & 1,080 \\
+Unit-key inverse checks & 180 \\
+Causal pre/post comparisons & 384 \\
+Exact recurrence checks & 18 \\
+Lean run in current environment & Not run \\
+\bottomrule
+\end{tabularx}
+\end{table}
+In the new checks, 231 bounds used empty valid sets. The largest positive residual was $6.66\cdot10^{-16}$. All pruned searches matched exhaustive rankings. Replacing the suffix in the prefix experiment changed no earlier outputs. The largest sequential versus chunk output error was $2.00\cdot10^{-15}$. Numerical tolerance was $5\cdot10^{-11}$. The rational recurrence check enumerates paths up to length three in dimension four using the eight signed axis points and sixteen signed corners scaled to unit norm, identifying antipodes with simultaneous noise sign reversal. This design matches the second and fourth moments used in the proof.
+
+The original Python check script uses polynomial symbolic expansion, 120 rational-arithmetic chunk cases (including nonunit keys), exact enumeration of all reservoir outcomes for $0\le B\le4$, $B\le N\le8$, and finite numerical witnesses. Unlike finite grid checks, the analytical proofs cover the quantified exact-real domains and do not rely on random inputs.
+
+\paragraph{Reproduction.}
+Clone the repository and switch to the pinned commit. Set up Python 3.10 or newer with NumPy, pandas, Matplotlib, SymPy, and optional PyTorch. The repository and supplied check files can be processed locally. The commands below split environment settings from test commands for readability:
+\begin{verbatim}
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+python -m pip install -e \
+  ".[research,trainable]" sympy
+python -m unittest discover -s tests -v
+python research/experiment.py
+python research/compact_allocated_benchmark.py
+\end{verbatim}
+The archive contains a pinned subset, logs, new reference implementations, frozen configurations, seed results and figure scripts. Follow the supplied README. Run the new studies from the bundle root with one BLAS thread:
+\begin{verbatim}
+python study.py gate rate fit lock test
+python posterior.py fit test
+python sda_checks.py
+python check_sda_math.py
+\end{verbatim}
+The first two commands recalibrate on the specified development streams. To evaluate just the archived choices pass only \texttt{test} to each. Timings are machine-dependent.
+\paragraph{Runtime cross-check.}
+The streaming interface agrees with the vectorized fixed, uniform and adaptive predictors on 2,304 additional outputs to a maximum absolute difference of $1.09\cdot10^{-14}$. At 153 grid nodes the log likelihoods differ from adaptive quadrature on the same finite interval by at most $2.85\cdot10^{-14}$. This does not bound interpolation or truncation error. The original CPU suite tests the pinned implementation separately from these new checks.
+
+\balance
+\section{Limitations and Future Tests}
+The formal guarantees are confined to their hypotheses. The delta state can forget through interference. A retained exact key yields its stored value following correct hard selection, not guaranteed ground truth. Rewrites violate the position-uniform distribution. Quantization affects direction and compact identity is not injective. Cluster preselection can miss the best key. The chunk solver is exactly equivalent to sequential writes in real arithmetic, not every numerical or causal property of an end-to-end implementation. The block model's linear coordinate count excludes candidate generation and other costs.
+
+The new policy uses a known horizon and synthetic Gaussian assumptions. Query history and likelihood calculations introduce costs beyond the baseline. Three cached tables of 4,001 paired FP64 abscissas and log ratios take 192,048 bytes shared across streams in the reference program. A rolling implementation would additionally retain up to 32 four-component FP64 log-evidence vectors (1,024 bytes) per stream. The vectorized experiment materializes batch scores, likelihoods and prefix sums. Neither table storage nor that workspace is in the first study's payload ceiling. In the later comparisons both sides use the same auxiliary scheme. A deployment with a strict total memory limit must charge these costs or recompute the likelihoods.
+
+Other open questions include repeated keys with revisions, nonuniform queries, varying retention, unknown lengths, effects of quantization, numerical stability at low precision and latency under interleaved updates. Conditional exact recall applies to the original hard residual read. The softer rules introduced here optimize mean error under a particular distribution. Additional work is required to test them in a trained causal language model.
+
+\section{Conclusion}
+An equal-byte control changes the interpretation of the original reconstruction result. A practical way to use a bounded state is to update it when a record leaves the reservoir or fails to enter. An exact recurrence quantifies this choice for ideal retrieval. In the tested half-retention streams, routing improves reconstruction even when the competing all-write rate is retuned. The benefit shrinks with length and can reverse under severe query noise. The history experiments show why a stationary noise assumption should itself be tested. These results concern post-write associative recall. They do not establish general advantages for language generation, training speed or inference latency.
+
+\paragraph{Version statement.}
+Version 3 is a research preprint. The baseline commit is unchanged. New experiments are supplied as local reference code. This manuscript contains no external bibliography and makes no priority claim.
+
+\end{document}
