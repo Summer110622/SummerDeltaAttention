@@ -38,7 +38,7 @@
 \title{\textbf{Summer Delta Attention: A Self-Contained Theory of\\Delta Memory and Bounded Archive Retrieval}\\[3pt]
 \large Version 3: Matched Budgets, Discarded Records, and Noisy Queries}
 \author{\textbf{SummerAI/O}}
-\date{December 28, 2026}
+\date{December 28, 2026 \quad\textbullet\quad Revised December 29, 2026}
 \makeatletter
 \begin{document}
 \twocolumn[
@@ -49,8 +49,7 @@
 \small\textsf{Technical preprint \quad|\quad Not peer reviewed}
 \end{center}
 \begin{abstract}
-A bounded key--value archive and a matrix updated by the delta rule compete for memory. We ask which writes should reach the matrix. In a reproduction with 512 associations, the apparent error advantage of a dense hybrid over a smaller archive falls from $0.0241$ to $-0.0002$ when the archive can spend the same byte budget. We route only rejected and evicted records to the matrix and derive an exact finite-stream risk recurrence for spherical keys, linear signal and independent noise under ideal selection. On separate synthetic tests with 64 paired seeds, the revised hybrid achieves mean squared errors of $0.4932$ and $0.1998$ at 512 associations for independent and structured values, respectively. A larger archive with a fitted linear fallback achieves $0.5111$ and $0.2119$. These means cover three query noise levels. At stronger noise the ordering reverses. Two further evaluations test probability-weighted reads and adaptation to recent query noise. The analysis also corrects the empty-archive bound and top-$m$ pruning condition, bounds the inverse chunk operator and gives a causal prefix construction. The comparisons concern persistent payload and synthetic recall. They establish neither a speed advantage nor language-model quality.
-
+A bounded key--value archive and a delta matrix compete for memory. Which writes should update the matrix? In an initial experiment with 512 associations, a mean squared error advantage of $0.0241$ drops to $-0.0002$ when the comparison archive can use the same byte budget. We send only rejected and evicted records to the matrix. For spherical keys and a linear signal with independent noise, we derive its finite-stream risk under ideal retrieval. In a separate experiment with 64 paired seeds, fixed 32-dimensional keys and FP64 storage, the revised hybrid scores $0.4932$ for independent values and $0.1998$ for structured values at 512 associations. The larger archive with an optional linear fallback scores $0.5111$ and $0.2119$. These means cover three noise levels. At stronger noise the ordering reverses. The switching prior helps on long noise blocks but can hurt on short ones. Allowing both methods to select FP32, INT8 or INT4 changes the trade-off. On 64 additional seeds at 512 writes, the hybrid benefits from the state at 3, 4 and 6 KiB, whereas the archive alone wins at 12 KiB. We also show how repeated INT4 rounding can amplify a state with zero target updates and enforce a bound after decoding. The comparisons measure synthetic reconstruction under specified array budgets. They do not establish an advantage for language modeling.
 \end{abstract}
 \noindent\textbf{Keywords:} associative memory, delta rule, bounded archive, recall guarantees, quantization, triangular solve, blockwise state.
 \vspace{4mm}
@@ -71,7 +70,7 @@ The baseline is pinned to commit \nolinkurl{40f9b2075336e452601c7a0366c4394e1d8a
 We give 30 numbered theorems, supporting results, explicit counterexamples, proof dependencies, reproduction instructions, and controlled measurements. Each claim applies to its stated variant.
 
 \paragraph{Decision under a byte ceiling.}
-All-write training can spend state capacity on records still in the archive. We instead send the state each record rejected or displaced by the reservoir. This makes every unavailable position contribute exactly once. We measure the gain against using the same bytes for additional archive entries, including an archive-only baseline that fits a linear predictor at read time. We keep the original theorem numbers so readers can locate the changes to Lemma 1 and Theorem 26.
+All-write training can spend state capacity on records still in the archive. We instead send the state each record rejected or displaced by the reservoir. This makes every unavailable position contribute exactly once. We compare this choice with storing more pairs and fitting a linear predictor from the archive at read time. We first fix the representation, then vary key width and storage precision on both sides. We keep the original theorem numbers so readers can locate the changes to Lemma 1 and Theorem 26.
 
 \paragraph{Scope.}
 The proofs use explicit assumptions and the measurements refer to synthetic tasks. This self-contained report makes no claim of priority relative to other work.
@@ -655,14 +654,14 @@ $N$ & KV & All & Discard & Scaled\\
 \end{table}
 
 \paragraph{A matched budget.}
-Table~\ref{tab:oracle-risk} uses $W=0$, $r=1$, $d=32$, $p=16$ and $B=N/2$. At equal scalar width, dropping the $d\times p$ state permits $\lfloor dp/(d+p)\rfloor=10$ extra key--value pairs, giving KV risk $(M-10)/N$ here. These are rounded expectations from the recurrence. At $N=512$ the expected improvement for all writes at rate $0.05$ is only $0.00452$. The scaled rate illustrates sensitivity to stream length and assumes a known horizon. It carries no optimality guarantee. A separate control must change only the rate to isolate the effect of routing. No ordering among methods follows for noisy queries, nonuniform targets or repeated-key rewrites.
+Table~\ref{tab:oracle-risk} uses $W=0$, $r=1$, $d=32$, $p=16$ and $B=N/2$. At equal scalar width, dropping the $d\times p$ state permits $\lfloor dp/(d+p)\rfloor=10$ extra key--value pairs, giving KV risk $(M-10)/N$ here. These are rounded expectations from the recurrence. At $N=512$ the expected improvement for all writes at rate $0.05$ is only $0.00452$. The scaled rate illustrates sensitivity to stream length and assumes a known horizon. It carries no optimality guarantee. To isolate routing, hold the update rate, gate and final fitting rule fixed and change only which records update the state. No ordering among methods follows for noisy queries, nonuniform targets or repeated-key rewrites.
 
-\section{Proof Method and Verification}
+\section{Proofs and checks}
 Each proof starts from explicit dimensions, admissible domains, and quantifiers. Algebraic identities are derived by expansion; convergence uses a nonexpansive energy identity and compactness; reservoir guarantees use exact counting and induction; quantization and mixtures use norm bounds and convexity; chunk equivalence follows from a uniquely solvable triangular system. The finite checks below complement rather than replace those arguments.
 
 \begin{table*}[t]
 \centering
-\caption{Proof dependencies of the original variants. Each result is conditional on its stated hypotheses.}
+\caption{Proof dependencies. Each result is conditional on its stated hypotheses.}
 \label{tab:proofmap}
 \small
 \begin{tabularx}{\textwidth}{@{}l l X X@{}}
@@ -677,12 +676,14 @@ SDA+ & Thms. 16--19, Lemma 1 & Rounding, finite codes, convexity, margin & ANN c
 Costs & Thms. 20--22 & Shape and operation counting & Process RSS and universal latency \\
 SoftChunk & Thms. 23--26 & Triangular solve, differentiation & Causality, gradients through discrete sampling \\
 SDA-Linear & Thms. 27--28 & Block decomposition and counting & Candidate-generation cost, arbitrary dense maps \\
+Chunk bound & Thm. 29 & Symmetric part of the triangular matrix & Uniform condition number \\
+Reconstruction & Thm. 30 & Spherical fourth moments and record covariance & Noisy or approximate retrieval \\
 \bottomrule
 \end{tabularx}
 \end{table*}
 
 \paragraph{Formal coverage.}
-The repository includes \texttt{formal/sda-linear/SDA\_Linear.lean}, with nine finite-dimensional real-arithmetic statements: block residual, nonexpansion, unit-block recovery, exact selected recall, miss fallback, fused readout, a counterexample to global normalization, symbolic coordinate count, and its concrete specialization. These correspond to portions of Theorems 7, 27, 28 and Counterexample 4. The present run did not execute Lean: the source is included but no new machine-proof certification is asserted. To check the existing file independently, use Lean 4.19.0 with Mathlib v4.19.0 and run \texttt{lake env lean -DwarningAsError=true} on the file. Inspect admissions, axiom dependencies and statement correspondence. The remaining results are analytical arguments or implementation contracts. No new Lean certification is claimed.
+The repository includes \texttt{formal/sda-linear/SDA\_Linear.lean}, with nine finite-dimensional real-arithmetic statements: block residual, nonexpansion, unit-block recovery, exact selected recall, miss fallback, fused readout, a counterexample to global normalization, symbolic coordinate count, and its concrete specialization. These statements cover portions of Theorems 7, 27, 28 and Counterexample 4. This revision did not rerun Lean. To check the existing file independently, use Lean 4.19.0 with Mathlib v4.19.0 and run \texttt{lake env lean -DwarningAsError=true} on the file. Inspect admissions, axiom dependencies and statement correspondence. The remaining results are analytical arguments or implementation contracts.
 
 \section{Reproduction of the original study}
 \subsection{Synthetic associative recall}
@@ -790,7 +791,7 @@ For $\lambda>0$ the normal equations give the unique solution
 The objective has a positive definite quadratic coefficient because $\|Xu\|^2+\lambda\|u\|^2>0$ for $u\ne0$. A separate no-fit option keeps $T$. We solve the system directly. The hybrid (P) uses the discard state as $T$ and overwrites it with $S_*$. The larger control (K) sets $T=0$, fits on $B+10$ retained pairs and can recompute the result at read time.
 
 \paragraph{What the budget counts.}
-At 128, 512 and 2,048 writes the hybrid arrays occupy 28, 100 and 388 KiB respectively. The larger control uses 0.25 KiB less in each case. Both methods share the same one-bit regime choice. Counts exclude fixed hyperparameters, generator state, indices used for evaluation, solver scratch and query workspaces. We count no persistent regression matrix for K. Caching it between batches would cost another 4 KiB. A fit takes $O(Bd^2+Bdp+d^3+d^2p)$ work and extra workspace. Equal payload does not imply equal peak memory, compute or latency.
+At 128, 512 and 2,048 writes the hybrid arrays occupy 28, 100 and 388 KiB respectively. The larger control uses 0.25 KiB less in each case. Both methods share the same one-bit regime choice. Counts exclude fixed hyperparameters, generator state, indices used for evaluation, solver scratch and query workspaces. We count no persistent regression matrix for K. Caching it between batches would cost another 4 KiB. A fit takes $O(Bd^2+Bdp+d^3+d^2p)$ work and extra workspace. The FP64 comparison fixes key and value widths at 32 and 16. Different encodings can change the maximum capacity, as explored in Section~\ref{sec:precision}. The budget places no limit on peak memory, compute or latency.
 
 \subsection{Read rule and calibration}
 A high nearest-neighbor score may still be a false match. Let $s_1,s_2$ be the top two scores and $b_1$ the first value. The revised read uses
@@ -825,7 +826,7 @@ Using seeds 731000--731015, minimize mean MSE over $\sigma\in\{0,0.4,1\}$ per le
 
 \begin{table*}[t]
 \centering
-\caption{First holdout. Mean reconstruction MSE over the three calibrated noise levels. The last columns give K minus P and a pointwise paired 95\% interval. Positive differences favor P. Each row uses 64 seeds.}
+\caption{First holdout at fixed FP64 widths. Mean reconstruction MSE over the three calibrated noise levels. The last columns give K minus P and a pointwise paired 95\% interval. Positive differences favor P. Each row uses 64 seeds.}
 \label{tab:new}
 \small
 \begin{tabular}{@{}rrccccccrr@{}}
@@ -851,7 +852,7 @@ At $N=512$ with independent values, holding the R2 gate and rate ($\beta=.12$) f
 \paragraph{Failure analysis.}
 At $N=2048,a=.8,\sigma=1$, P scores $.38058$ versus $.37538$ for K. At $\sigma=1.5$, outside calibration, P loses to K on all six primary length--signal combinations. At $N=512,a=.4$ the selector splits evenly between the banks, and this separate stress case does favor P. Under full retention at $N=512,a=0,\sigma=1$, R0 accepts only $31.82\%$ despite $97.68\%$ nearest-neighbor accuracy. Its MSE is $.66658$, versus $.04884$ for always selecting the nearest and $.03795$ for full softmax. No memory savings are claimed for this control.
 
-\section{Revising the read under strong noise}
+\section{Reading noisy queries}
 \subsection{Candidate weights and the missing target}
 The failure at $\sigma=1.5$ prompted a second experiment. We now include that level in calibration and hold out fresh streams. Let $b$ denote the actual number of retained records for either method and $\mathcal S=\{0,.4,1,1.5\}$. For a single query use only the stored keys to assign candidate probabilities. For $\sigma>0$ define $c=\sqrt d/\sigma$ and
 \begin{align*}
@@ -860,7 +861,7 @@ The failure at $\sigma=1.5$ prompted a second experiment. We now include that le
 \end{align*}
 Indeed, the noisy direction is that of a Gaussian with identity covariance and mean $c k_J$. In polar coordinates the density includes the radial factor $u^{d-1}$, and the ratio to the centered radial integral gives the stated likelihood ratio relative to a uniform direction. The centered integral follows by substituting $u^2/2$. A missing target is uniform after marginalizing its unobserved key. For a retained target use $s_i=q^\top x_i$. Equal position priors give weights $L_\sigma(s_i)$ for retained positions and total weight $N-b$ for a miss. These probabilities condition on the keys, before using the fitted matrix or any past query evidence.
 
-For $\sigma=0$, a matching direction is an atom in the ideal model, so return its value. Otherwise put $L_0=0$ for retained candidates. Code uses $s_i\ge1-10^{-12}$ as the exact-match test. For prior probabilities $\pi_\sigma$, put $l_i=\sum_\sigma\pi_\sigma L_\sigma(s_i)$ and use
+With $d=32$ and independent spherical keys, retained directions are distinct almost surely. If the noise prior charges $\sigma=0$, a matching direction is an atom and identifies the retained value almost surely. At any other direction set $L_0=0$ for retained candidates. For a prior that excludes zero, use the continuous likelihoods alone. The original implementation approximated an atom by $s_i\ge1-10^{-12}$. The revised implementation checks chord distance as described below. Neither finite test establishes equality of real directions. For prior probabilities $\pi_\sigma$, put $l_i=\sum_\sigma\pi_\sigma L_\sigma(s_i)$ and use
 \[
  \hat v=
  \frac{\sum_i l_i v_i+(N-b)\bar c\,S_*^\top q}
@@ -904,11 +905,11 @@ We therefore combine a shared level with independently drawn levels, assigning b
  A&=\tfrac14\sum_\sigma\prod_{u\in H_t}e_u(\sigma),\\
  B'&=\prod_{u\in H_t}\left(\tfrac14\sum_\sigma e_u(\sigma)\right).
 \end{align*}
-Use the history prior with weight $A/(A+B')$ and the uniform prior otherwise, mixing the probabilities before the read. Both hypotheses start with the same uniform prior at an empty history. This rule never uses the current label or future queries.
+Use the history prior with weight $A/(A+B')$ and the uniform prior otherwise, mixing the probabilities before the read. Both hypotheses start with the same uniform prior at an empty history. These likelihoods use the same approximation for repeated missing targets as the history rule. This rule never uses the current label or future queries.
 
 \begin{table}[t]
 \centering\small
-\caption{Final holdout. Mean MSE across six cells per seed, then 32 seeds. Uniform and History use P. Adaptive P and K combine the two hypotheses. Mixed draws a level independently for each query.}
+\caption{Two-hypothesis holdout. Mean MSE across six cells per seed, then 32 seeds. Uniform and History use P. Adaptive P and K combine the two hypotheses. Mixed draws a level independently for each query.}
 \label{tab:adapt}
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lrrrr@{}}
@@ -929,11 +930,70 @@ Mixed&.42645&.67165&.42670&.44028\\
 \label{fig:effects}
 \end{figure*}
 
-\paragraph{Final evaluation.}
-Table~\ref{tab:adapt} uses fresh seeds 997000--997031. For mixed noise the adaptive P rule reduces history-only MSE by $.24494$ (pointwise paired 95\% interval $[.23454,.25535]$), though uniform weights still do slightly better by $.00025$. Mean weight on a shared level is $.0265$ in the mixed case versus at least $.9700$ under each stationary condition. Adaptive P improves on adaptive K by $.01358$ for mixed levels, with interval $[.01093,.01623]$. Under sustained $\sigma=1.5$ it loses by $.00335$, with K minus P interval $[-.00586,-.00084]$. The tested history rules leave a capacity trade-off. Figure~\ref{fig:effects} distinguishes these pooled endpoints from the first holdout. The later intervals are exploratory and unadjusted. All rounds reset history at stream boundaries.
+\paragraph{Two-hypothesis evaluation.}
+Table~\ref{tab:adapt} uses fresh seeds 997000--997031. For mixed noise the adaptive P rule reduces history-only MSE by $.24494$ (pointwise paired 95\% interval $[.23454,.25535]$), though uniform weights still do slightly better by $.00025$. Mean weight on a shared level is $.0265$ in the mixed case versus at least $.9700$ under each stationary condition. Adaptive P improves on adaptive K by $.01358$ for mixed levels, with interval $[.01093,.01623]$. Under sustained $\sigma=1.5$ it loses by $.00335$, with K minus P interval $[-.00586,-.00084]$. The tested history rules leave a capacity trade-off. Figure~\ref{fig:effects} distinguishes these pooled endpoints from the first holdout. The pointwise interval for uniform P minus adaptive P on mixed levels is $[-.000452,-.000051]$. The later intervals are exploratory and unadjusted. All rounds reset history at stream boundaries.
 
-\section{Reproducibility and Evidence Boundaries}
-At the pinned commit, the entire CPU test suite including the optional PyTorch path ran successfully. We independently reran the synthetic experiment and compared all 5,184 raw rows and the 324 summary and 288 paired-interval rows with the archived Version 2 CSV files; all fields in these files matched. The compact allocated-array experiment was also rerun, with all eight non-timing records matching. These are verified reproductions in the current preparation, not new trained-model results.
+\subsection{Changes within a query stream}
+\label{sec:switching}
+A fixed 32-query window may still contain mostly clean queries just after a jump in noise. We test a model that allows the level to change at each step. For each candidate probability $h$ of drawing a new level, keep a joint mass $a_t(h,c)$ on $h$ and the current level $c\in\mathcal S$. Start uniformly over the pairs. Before observing query $t$, use $\pi_t(c)=\sum_h a_t(h,c)$ in the candidate-weighted read. After the read, update using only its evidence,
+\begin{align*}
+ b_t(h,c)&=\frac{a_t(h,c)e_t(c)}
+ {\sum_{g,d'}a_t(g,d')e_t(d')},\\
+ a_{t+1}(h,c)&=(1-h)b_t(h,c)+
+ \frac{h}{4}\sum_{d'} b_t(h,d').
+\end{align*}
+In the limiting case $h=0$ the level persists. At $h=1$ the next level is independent and uniform. Redrawing can also select the same level. The rule observes neither change times nor labels. It inherits the likelihood approximation for repeated targets.
+
+We keep P's FP64 write and fit settings fixed. Each stream has 128 queries. Four schedules each hold one level constant. A fifth draws levels independently. The last three alternate $0$ and $1.5$ every 32 queries starting at zero, jump from $0$ to $1.5$ halfway, or reverse that jump. We select a set of $h$ values by minimizing the equally weighted mean over eight schedules on seeds 1800000--1800015. For each of 32 fresh seeds (1810000--1810031), we average over the six length and signal combinations. The three block schedules also measure the first four queries after each change. All comparisons in this extension are exploratory.
+\begin{table}[t]
+\centering\small
+\caption{FP64 hybrid MSE on 32 new seeds. Adaptive uses the previous 32 queries. Switching estimates the noise level and probability of a new draw. The upper rows cover whole streams. The last three summarize the same streams near change points.}
+\label{tab:switching}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Noise & Uniform & Adaptive & Switching\\
+\midrule
+0 & .28538 & .25903 & .25938 \\
+0.4 & .30993 & .28902 & .28935 \\
+1.0 & .42057 & .41773 & .41802 \\
+1.5 & .69320 & .66128 & .66122 \\
+Independent & .42542 & .42593 & .42607 \\
+Alternating & .48925 & .53166 & .47360 \\
+$0\to1.5$ & .48979 & .49562 & .46813 \\
+$1.5\to0$ & .48879 & .46418 & .46109 \\
+\midrule
+\multicolumn{4}{l}{First four queries after each change}\\
+Alternating & .55682 & .75090 & .63155 \\
+$0\to1.5$ & .67653 & .96880 & .81334 \\
+$1.5\to0$ & .26646 & .29379 & .28281 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Of 12 candidate sets, development selected $\{.002,.03,1\}$. This uses twelve FP64 log probabilities (96 bytes) and three fixed rates (24 bytes), in addition to the shared likelihood tables. We maintain the joint distribution in log space. A rate that becomes unlikely must remain available after a change. In a constructed 1,440-query stream the earlier probability-domain update rounded the $h=1$ mass to zero at query 538. After 640 exact matches and 800 alternating near and exact matches, the next probe returned $.14790$ instead of $.85260$. The log-domain implementation matches the latter result. For batch prediction we normalize candidate weights within each level before multiplying by stored values, then mix the conditional predictions with posterior level weights. This prevents overflow in a probe with values $10^{293}$. Across 3,072 ordinary streaming and batch predictions the largest absolute difference was below $1.05\cdot10^{-14}$.
+
+When levels alternate every 32 queries, the new rule reduces MSE by $.05807$ relative to the 32-query rule, with a pointwise paired 95\% interval $[.05407,.06206]$ (Table~\ref{tab:switching}). It also improves on uniform weights across the entire alternating stream by $.01566$. Adaptation still lags immediately after a change. Over the first four queries following each transition, switching loses to uniform by $.07473$ on that schedule, interval $[.06344,.08602]$. Those windows contain twelve queries per alternating stream and four per single-jump stream. Uniform weights also lead on independently drawn levels. On constant levels up to $1.0$, the 32-query rule has a small advantage over switching. The intervals use 31 degrees of freedom and no adjustment for multiple comparisons.
+
+\paragraph{Sensitivity to block length.}
+We separately tested 56 schedules at 128 writes, crossing eight ordered pairs of noise levels with seven block lengths from 1 to 64. For each of 32 seeds (3110000--3110031) we averaged over both signal fractions. Against the uniform prior, switching improved 21 schedules and worsened 10 after Holm correction of 56 paired tests. The other 25 were inconclusive. Alternating $0$ and $1.5$ every four queries gave a switching penalty of $.01104$ (pointwise 95\% interval $[.00667,.01542]$). With 32-query blocks the difference was $-.01678$ ($[-.02032,-.01324]$). This comparison reuses the audit streams and holds the filter fixed.
+
+\section{Precision and capacity}
+\label{sec:precision}
+\paragraph{A noiseless counterexample to a general ordering.}
+Consider independent centered unit-variance values and 512 exact queries, one per record. Assume independent spherical keys and independent value noise as in Theorem~30 with $W=0$. The FP64 hybrid stores 256 pairs and a $32\times16$ matrix in 100 KiB. With a uniform reservoir independent of the data, ideal hits and one linear map for all misses, the projection bound gives expected MSE at least
+\[
+  \frac{256}{512}\left(1-\frac{32}{256}\right)=0.4375.
+\]
+An alternative archive keeps the first 16 coordinates of each key, renormalizes the projection, and stores all 16 value coordinates. Each FP64 pair then takes 256 bytes, allowing 400 pairs. Projected directions are continuous and independent, so distinct records collide with probability zero in exact arithmetic. Project the query the same way, return the stored value on equality and zero otherwise. For a uniform retained subset independent of the data, the expected MSE is
+\[
+  \frac{512-400}{512}=0.21875 .
+\]
+Both expectations concern ideal identity tests and real arithmetic at the stated scalar counts. For perturbed queries, shorter keys can impair selection. At full key width, storing all 512 records in FP32 takes only 96 KiB. These examples motivate optimizing the representation of both systems under a common ceiling.
+
+\input{precision.tex}
+
+\section{Reproducibility and checks}
+At the original baseline commit, the entire CPU test suite including the optional PyTorch path ran successfully. We independently reran the synthetic experiment and compared all 5,184 raw rows and the 324 summary and 288 paired-interval rows with the archived Version 2 CSV files; all fields in these files matched. The compact allocated-array experiment was also rerun, with all eight non-timing records matching. These are verified reproductions in the current preparation, not new trained-model results.
 
 \begin{table}[t]
 \centering
@@ -944,7 +1004,7 @@ At the pinned commit, the entire CPU test suite including the optional PyTorch p
 \toprule
 Check & Result \\
 \midrule
-Repository test suite & 84/84 \\
+Original package tests & 84/84 \\
 Symbolic polynomial identities & 3/3 \\
 Rational chunk equivalence & 120/120 \\
 Exact reservoir distributions & 35 cases \\
@@ -964,44 +1024,70 @@ Lean run in current environment & Not run \\
 \bottomrule
 \end{tabularx}
 \end{table}
-In the new checks, 231 bounds used empty valid sets. The largest positive residual was $6.66\cdot10^{-16}$. All pruned searches matched exhaustive rankings. Replacing the suffix in the prefix experiment changed no earlier outputs. The largest sequential versus chunk output error was $2.00\cdot10^{-15}$. Numerical tolerance was $5\cdot10^{-11}$. The rational recurrence check enumerates paths up to length three in dimension four using the eight signed axis points and sixteen signed corners scaled to unit norm, identifying antipodes with simultaneous noise sign reversal. This design matches the second and fourth moments used in the proof.
+In the V3 checks, 231 bounds used empty valid sets. The largest positive residual was $6.66\cdot10^{-16}$. All pruned searches matched exhaustive rankings. Replacing the suffix in the prefix experiment changed no earlier outputs. The largest sequential versus chunk output error was $2.00\cdot10^{-15}$. Numerical tolerance was $5\cdot10^{-11}$. The rational recurrence check enumerates paths up to length three in dimension four using the eight signed axis points and sixteen signed corners scaled to unit norm, identifying antipodes with simultaneous noise sign reversal. This design matches the second and fourth moments used in the proof.
 
 The original Python check script uses polynomial symbolic expansion, 120 rational-arithmetic chunk cases (including nonunit keys), exact enumeration of all reservoir outcomes for $0\le B\le4$, $B\le N\le8$, and finite numerical witnesses. Unlike finite grid checks, the analytical proofs cover the quantified exact-real domains and do not rely on random inputs.
 
-\paragraph{Reproduction.}
-Clone the repository and switch to the pinned commit. Set up Python 3.10 or newer with NumPy, pandas, Matplotlib, SymPy, and optional PyTorch. The repository and supplied check files can be processed locally. The commands below split environment settings from test commands for readability:
+\paragraph{Two historical snapshots.}
+The original package and its 84 tests refer to commit \texttt{40f9b207}. For the historical V3 experiments in Tables~\ref{tab:old}--\ref{tab:adapt}, use commit \href{https://github.com/Summer110622/SummerDeltaAttention/tree/5419babdca681217f7ab59e26dce829764fbd5cc}{\texttt{5419bab}}. Use the revised source accompanying this manuscript for numerical fixes, changing noise and storage precision. Keep each run in a separate working copy because the programs regenerate their own result files.
+
+\paragraph{Commands for the revised source.}
+Use Python 3.12, a C++ compiler and the dependencies in the research guides. From the repository root run
+{\footnotesize
 \begin{verbatim}
 export OPENBLAS_NUM_THREADS=1
-export OMP_NUM_THREADS=1
-python -m pip install -e \
-  ".[research,trainable]" sympy
-python -m unittest discover -s tests -v
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m pip install -r \
+  research/sda_v3/requirements.txt
 python research/experiment.py
-python research/compact_allocated_benchmark.py
-\end{verbatim}
-The archive contains a pinned subset, logs, new reference implementations, frozen configurations, seed results and figure scripts. Follow the supplied README. Run the new studies from the bundle root with one BLAS thread:
-\begin{verbatim}
+cd research/sda_v3
 python study.py gate rate fit lock test
 python posterior.py fit test
+python history.py
+python robust.py
+python switching_study.py fit test
+python periods.py
 python sda_checks.py
 python check_sda_math.py
+python verify_runtime.py
+cd ../..
+python -m research.precision.run dev test
+python -m research.precision.policy
+python -m research.precision.summarize
+python -m research.precision.replicate fit test
+python -m research.precision.stress
+python -m research.precision.sensitivity
+python -m research.precision.plot
+python -m research.precision.profile_reads
 \end{verbatim}
-The first two commands recalibrate on the specified development streams. To evaluate just the archived choices pass only \texttt{test} to each. Timings are machine-dependent.
-\paragraph{Runtime cross-check.}
-The streaming interface agrees with the vectorized fixed, uniform and adaptive predictors on 2,304 additional outputs to a maximum absolute difference of $1.09\cdot10^{-14}$. At 153 grid nodes the log likelihoods differ from adaptive quadrature on the same finite interval by at most $2.85\cdot10^{-14}$. This does not bound interpolation or truncation error. The original CPU suite tests the pinned implementation separately from these new checks.
+}
+The three FP64 calibration programs accept \texttt{test} alone to reuse the archived choices. The READMEs in \nolinkurl{research/sda_v3} and \nolinkurl{research/precision} give file locations, optional regression checks and build instructions. Tests of the original package use its own installation, PyTorch and SymPy.
 
-\balance
+\paragraph{Runtime cross-check.}
+In the historical V3 run, the streaming interface agreed with the vectorized fixed, uniform and adaptive predictors on 2,304 additional outputs to a maximum absolute difference of $1.09\cdot10^{-14}$. At 153 grid nodes the log likelihoods differ from adaptive quadrature on the same finite interval by at most $2.85\cdot10^{-14}$. This does not bound interpolation or truncation error. The revised FP64 interface gave a maximum difference of $9.11\cdot10^{-15}$ or less against the corresponding batch predictors on the same inputs. The original CPU suite tests the baseline separately from these V3 checks. Repeating the FP64 fits and tests with the revised code changed no primary table conclusion. Across 5,248 raw rows in the four main evaluation files the largest absolute numerical change was $3.33\cdot10^{-16}$. The revised local suite passed all 129 tests, including 45 V3 tests.
+
+\paragraph{Numerical corrections to V3.}
+For $q=\mathcal N(e_1+10^{-8}e_2)$ the FP64 inner products with $e_1$ and $q$ can both round to one. In the earlier rule, placing $e_1$ first could select the wrong value. The hypothesis of correct selection in Theorem~7 matters even when the query coincides with a stored key.
+The revised FP64 implementation normalizes each key or query after dividing it by its largest absolute component. If the largest score is at least $1-10^{-8}$, it tests the nearest candidate using direct chord distance with tolerance $\sqrt{2\cdot10^{-12}}$. If the second score also reaches $1-2\cdot10^{-8}$, it first reranks all keys above this lower cutoff, including equality, by direct distance. Away from this near-unit region we recompute ambiguous top dot products using the exact integer ratios of the supplied binary inputs. At scores near $.8$, changing a batch from 16 to 32 rows had flipped the first fixed-gate prediction from $+.99999$ to $-.99999$. The revised rule selects the same candidate for identical normalized inputs in this test. Storage order breaks exact ties. For the two nearest distances $d_1,d_2$ the gate gap is $(d_2-d_1)(d_2+d_1)/2$. This resolves the example without promising that every soft gate returns the stored value exactly.
+
+Batch and streaming selectors now share normalization and reduction rules. A calculated signal estimate of exactly $0.4$ selects the high-signal settings. Computing the off-diagonal sum as a difference of two squared norms can erase the signal. With $B=64$, a pair of keys with inner product $.6$ and a single nonzero value component of $10^{10}$ and $10^{-6}$ respectively, the naive estimate is zero even though the direct estimate is $5.95238$. When the difference is small relative to the self terms, or close to the decision threshold, we accumulate cross-record products with a common power-of-two denominator before final conversion. The trigger is a conservative numerical heuristic. The streaming reference accepts real finite vectors with nonzero key and query norms and $|v_j|\le10^{300}$. It scales large values before estimating the signal, saturates estimates outside the FP64 range, normalizes likelihood weights before multiplication by values, and checks fitted states, updates and predictions for finiteness. This input contract concerns the FP64 reference only. The lower-precision study uses its own input checks.
+
+
+\raggedbottom
 \section{Limitations and Future Tests}
 The formal guarantees are confined to their hypotheses. The delta state can forget through interference. A retained exact key yields its stored value following correct hard selection, not guaranteed ground truth. Rewrites violate the position-uniform distribution. Quantization affects direction and compact identity is not injective. Cluster preselection can miss the best key. The chunk solver is exactly equivalent to sequential writes in real arithmetic, not every numerical or causal property of an end-to-end implementation. The block model's linear coordinate count excludes candidate generation and other costs.
 
-The new policy uses a known horizon and synthetic Gaussian assumptions. Query history and likelihood calculations introduce costs beyond the baseline. Three cached tables of 4,001 paired FP64 abscissas and log ratios take 192,048 bytes shared across streams in the reference program. A rolling implementation would additionally retain up to 32 four-component FP64 log-evidence vectors (1,024 bytes) per stream. The vectorized experiment materializes batch scores, likelihoods and prefix sums. Neither table storage nor that workspace is in the first study's payload ceiling. In the later comparisons both sides use the same auxiliary scheme. A deployment with a strict total memory limit must charge these costs or recompute the likelihoods.
+The new policy uses a known horizon and synthetic Gaussian assumptions. Query history and likelihood calculations introduce costs beyond the baseline. Three cached tables of 4,001 paired FP64 abscissas and log ratios take 192,048 bytes shared across streams in the reference program. A rolling implementation would additionally retain up to 32 four-component FP64 log-evidence vectors (1,024 bytes) per stream.
 
-Other open questions include repeated keys with revisions, nonuniform queries, varying retention, unknown lengths, effects of quantization, numerical stability at low precision and latency under interleaved updates. Conditional exact recall applies to the original hard residual read. The softer rules introduced here optimize mean error under a particular distribution. Additional work is required to test them in a trained causal language model.
+\newpage
+The vectorized experiment materializes batch scores, likelihoods and prefix sums. Neither table storage nor that workspace is in the first study's payload ceiling. In the two-hypothesis comparison both sides use the same auxiliary scheme. The switching study compares read rules on P alone. A deployment with a strict total memory limit must charge these costs or recompute the likelihoods.
+
+Open questions include revised values for repeated keys, nonuniform queries, unknown lengths, low-precision retrieval error beyond the tested streams and latency under interleaved updates. Conditional exact recall applies to the original hard residual read. The softer rules introduced here optimize mean error under a particular distribution. Additional work is required to test them in a trained causal language model.
 
 \section{Conclusion}
-An equal-byte control changes the interpretation of the original reconstruction result. A practical way to use a bounded state is to update it when a record leaves the reservoir or fails to enter. An exact recurrence quantifies this choice for ideal retrieval. In the tested half-retention streams, routing improves reconstruction even when the competing all-write rate is retuned. The benefit shrinks with length and can reverse under severe query noise. The history experiments show why a stationary noise assumption should itself be tested. These results concern post-write associative recall. They do not establish general advantages for language generation, training speed or inference latency.
+The archive can spend the bytes assigned to a delta state on additional records. Our recurrence quantifies the expected error when only discarded records update the state under ideal retrieval. In the tested half-retention streams, routing improves reconstruction even when the competing all-write rate is retuned. At fixed FP64 widths the mean advantage shrinks with length and can reverse under severe query noise. The capacity grid matters even with independent format selection. At 512 writes the extra state helps under the smallest ceilings tested, especially with correlated values. Once the archive can hold every pair, reserving state can be costly. With INT4 at 512 writes and 16 KiB, reserving the matrix displaces ten records from an otherwise complete archive. The switching rule helps on long blocks, but it can increase error on short blocks and immediately after a change. These results concern post-write associative recall. They do not establish general advantages for language generation, training speed or inference latency.
 
 \paragraph{Version statement.}
-Version 3 is a research preprint. The baseline commit is unchanged. New experiments are supplied as local reference code. This manuscript contains no external bibliography and makes no priority claim.
+Version 3 is a research preprint. The baseline commit is unchanged. The revised source includes the additional experiments and preserves the baseline algorithms separately. This manuscript contains no external bibliography and makes no priority claim.
 
 \end{document}

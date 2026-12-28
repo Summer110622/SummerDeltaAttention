@@ -1,5 +1,8 @@
 """Second independent evaluation. Blind and known-noise posterior reads."""
-from study import *
+if __package__:
+    from .study import *
+else:
+    from study import *
 from scipy.special import logsumexp,gammaln
 from functools import lru_cache
 NOISE=(0.,.4,1.,1.5)
@@ -43,19 +46,20 @@ def fit(pars):
     (OUT/'scales.json').write_text(json.dumps(scales,indent=2))
 def outputs(q,X,V,S,n,par,sc):
     scores=q@X.T
-    j=scores.argmax(1)
-    top=np.partition(scores,-2,axis=1)[:,-2:]
-    g=gate(top[:,1],top[:,1]-top[:,0],par)[:,None]
+    j,best,gap,exact=top_matches(scores,q,X)
+    g=gate(best,gap,par)[:,None]
     f=q@S
     raw=g*V[j]+(1-g)*f
-    exact=top[:,1:]>=1-1e-12
+    exact=exact[:,None]
     out=[np.where(exact,V[j],sc[0]*f)]
     mix=np.zeros_like(scores)
     for s,r in zip(NOISE[1:],sc[1:]):
         L=np.exp(np.interp(scores,*table(s)))
         mix+=L/len(NOISE)
-        out.append((L@V+(n-len(X))*r*f)/(L.sum(1,keepdims=True)+n-len(X)))
-    blind=(mix@V+(n-len(X))*np.mean(sc)*f)/(mix.sum(1,keepdims=True)+n-len(X))
+        den=L.sum(1,keepdims=True)+n-len(X)
+        out.append((L/den)@V+((n-len(X))/den)*r*f)
+    den=mix.sum(1,keepdims=True)+n-len(X)
+    blind=(mix/den)@V+((n-len(X))/den)*np.mean(sc)*f
     return raw,np.where(exact,V[j],blind),out
 def posterior_test(pars):
     scales=json.loads((OUT/'scales.json').read_text())

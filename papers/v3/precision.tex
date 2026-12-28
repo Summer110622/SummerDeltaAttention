@@ -1,0 +1,125 @@
+\subsection{A matched storage experiment}
+\label{sec:packed}
+We revisit both P and K with a common byte ceiling $C$. Each uses the full 32-dimensional key or projects to its first 16 coordinates, normalizing both keys and queries in the resulting space. The value width is always 16. Write $d$ for the chosen key width and $r$ for the storage bit depth. The byte cost of one vector of length $m$ is
+\[
+ L_r(m)=mr/8+4\ind\{r<32\}.
+\]
+For $r=8,4$ the last term pays for one FP32 scale. The code stores signed symmetric integers with maximum magnitude $2^{r-1}-1$ and packs two 4-bit codes per byte. The scale is the largest absolute component divided by that maximum. Zero vectors use zero codes. Both keys and values have their own scales. P also stores sixteen vectors of length $d$ as the columns of its matrix. The number of retained pairs is
+\[
+ B=\min\left\{N,\left\lfloor
+  \frac{C-16 L_r(d)\ind\{\mathrm{P}\}}{L_r(d)+L_r(16)}
+  \right\rfloor\right\}.
+\]
+For $d=32$, pair costs are 192, 56 and 32 bytes for FP32, INT8 and INT4. The additional state costs 2,048, 576 and 320 bytes. We check the actual length of each contiguous byte array. A method leaves unused bytes when all pairs fit or the remainder cannot hold another pair.
+
+\paragraph{Streaming and computation.}
+We couple all capacities by the same inside-out shuffle. At zero-based time $t$ draw $j$ uniformly from $0,\ldots,t$. While filling, move slot $j$ to slot $t$ if $j<t$, then write the new pair at $j$. Once full, replace slot $j$ only for $j<B$. The stored prefix is a uniform sample. P updates on the single displaced or rejected pair. Even rejected inputs pass through the pair codec. The update uses the normalized decoded key and FP32 arithmetic, re-encoding each state column after every event. Only the byte array carries numerical data between events. Stream inputs, random draws and program parameters are external to the array count.
+
+We decode temporarily for reading. The optional ridge fit is recomputed for each batch. Retrieval uses FP32 dot products and direct distance checks for ambiguous maxima. We normalize FP32 archive keys once, on insertion, using the same FP64 calculation and FP32 rounding as for queries. Normalizing them again on read had caused an exact match to lose to a distinct key just $7.45\cdot10^{-9}$ away. We renormalize decoded integer keys. These are storage formats with floating-point computation.
+
+\paragraph{Bounding the decoded update.}
+For one state column $s$, a unit key $u$, target component $y$ and $z_0=u^\top s$, the unrounded delta step $s'=s+\beta u(y-z_0)$ satisfies, for $0<\beta\leq1$,
+\begin{align*}
+  \norm{s'}^2-\norm{s}^2
+  &=\frac{\beta y^2}{2-\beta}\\
+  &\quad-\beta(2-\beta)
+  \left(z_0-\frac{1-\beta}{2-\beta}y\right)^2 .
+\end{align*}
+The upper bound need not survive re-encoding. We therefore compare the squared norm of the actual decoded column against $\norm{s}^2+\beta y^2/(2-\beta)$, using the decoded target and stored rate. We accumulate squared norms in FP64 with a relative safety margin of $2^{-46}$ on each side. If necessary we shrink the scale of the integer codes or the FP32 vector, then decode and check again. A zero step leaves the bytes unchanged. We stop on unsafe updates. This uses no persistent residual. Starting from zero, the column energy is bounded by the sum of the allowances. The inequality does not bound the error relative to an unquantized predictor.
+
+\paragraph{A structured stress test.}
+The first value has all components one. The others are zero. In 32 dimensions take the first key in direction $x=(7,4,\ldots,4)$ and each later key in direction $z$ with first entry 7, three zeros in distinct positions and 28 entries equal to $-1$. All decoded directions remain distinct. With $\beta=32/298$, a column $cx$ updated on $z/\norm z$ becomes $c(x+hz)$ before rounding, where $h=63\beta/77$. The largest coordinate sets the new scale $c(1+h)$. Both $(4-h)/(1+h)$ and $4/(1+h)$ round to 4. The old INT4 codec thus reproduces the direction with a factor of about $1.088$ per update.
+
+At 512 writes and 8 KiB, we fixed P's prior parameters and varied 64 reservoir seeds. The first record was lost in 30 runs. Its predicted component exceeded $10^6$ in magnitude in 11 runs before the guard and none after. The largest magnitude among the 30 fell from $5.28\cdot10^8$ to $.10739$ or less. At 2,048 writes and 32 KiB, replacing 4 by 7 in $x$ and using $\beta=.03$ gave 26 such failures before and zero after. These are deliberately correlated keys. A bounded prediction still falls short of the target one in many cases.
+
+We also tested two perturbed directions at 512 writes. Before normalization we added independent Gaussian noise with standard deviation $.003,.02,.05$ or $.1$ to $(1,4/7,\ldots,4/7)$ and later copies of $(1,-1/7,\ldots,-1/7)$. Later values were zero or uniform on $[-r,r]$ for $r=.01$ or $1$. We reused 64 seeds across the 12 conditions and queried the first key. The largest absolute output component exceeded 100 in 171 of 768 trials with the previous code and none with the revised code. At noise $.05$ and $r=.01$, nine of 64 exceeded $10^6$ before the change and none after. These counts describe the constructed inputs only.
+
+\paragraph{Signal after projection.}
+For a spherical 32-dimensional key let $R$ denote the length of its projection onto 16 coordinates. Then $R^2$ follows a $\mathrm{Beta}(8,8)$ law and is independent of the projected direction. The omitted directions have zero mean. In a cross-record inner product the retained terms contribute a factor $\mathbb E[R_iR_j]=(\mathbb E R)^2$ for independent records. Thus before quantization the projected statistic estimates $\kappa a$ in expectation, where
+\[
+ \kappa=\left(\frac{\Gamma(8.5)\Gamma(16)}
+                       {\Gamma(8)\Gamma(16.5)}\right)^2
+ \simeq .492257.
+\]
+We compare it with $.4\kappa$ at width 16 and $.4$ at width 32 for both methods. This is a projection correction under the data model. Integer rounding can introduce further bias.
+
+At 128 writes, we held the previous FP32 K parameters and the revised numerical path fixed and changed only the width-16 threshold. On the 64 audit seeds 3150000--3150063, MSE fell from $.75401$ to $.73444$ at 4 KiB and from $.54367$ to $.52052$ at 8 KiB. The paired 95\% intervals for the change were $[-.02554,-.01360]$ and $[-.02815,-.01814]$. This diagnostic does not establish optimality.
+
+\paragraph{Selection and independent repetitions.}
+We take $C$ in bytes from $\max(3072,16N)$, $32N$, $64N$, $128N$ and $192N+4096$. For each length, capacity, format, method and dimension, we average development loss over 16 seeds (2100000--2100015), both signal fractions and the three primary noise levels. The initial rule accepts at .75. P starts with rate $d/(d+N-B)$ when $B<N$. We first search 64 gates, then jointly search those gates, up to four rates and seven fit rules. K has no update rate. Both may also use a softmax over all stored scores at scale 32. The choice of dimension uses development error, with ties favoring 32. We fix the resulting settings before evaluating the two original cohorts of 32 seeds each (2200000--2200031 and 2300000--2300031).
+
+For each seed we average MSE over 128 matched queries per noise level, $\sigma\in\{0,.4,1\}$, and $\alpha\in\{0,.8\}$. We score both systems against the same targets before quantization. We additionally evaluate $\sigma=1.5$ separately. The primary family consists of 45 two-sided paired $t$-tests of K minus P, using 64 seed-level differences and Holm adjustment. Intervals are pointwise. Comparisons between formats are exploratory.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{precision-results.pdf}
+\caption{Mean MSE of K minus P, multiplied by 1,000. Column headers give the storage ceiling in KiB. Asterisks mark Holm-adjusted $p<.05$ over the 45 comparisons. Blue favors P and red favors K. Zeros denote identical errors on every seed.}
+\label{fig:packed}
+\end{figure*}
+
+\subsection{The preferred format depends on capacity}
+\begin{table}[t]
+\centering
+\caption{MSE for 512 writes, pooled over 64 seeds. Within each column, dimension and read parameters are selected on development streams. Both methods select 16-dimensional keys for FP32 at 64 KiB and 32-dimensional keys in the other cells shown.}
+\label{tab:packed}
+\setlength{\tabcolsep}{2.7pt}
+\small
+\begin{tabular}{@{}r*{6}{r}@{}}
+\toprule
+& \multicolumn{2}{c}{FP32} & \multicolumn{2}{c}{INT8} & \multicolumn{2}{c}{INT4}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+KiB & P & K & P & K & P & K\\
+\midrule
+8   & .64545 & .77687 & .50884 & .53533 & .38208 & .38598\\
+16  & .59339 & .65470 & .32006 & .33208 & .03205 & .01960\\
+32  & .47719 & .49970 & .01170 & .01170 & .01960 & .01960\\
+64  & .19109 & .17630 & .01170 & .01170 & .01960 & .01960\\
+100 & .01169 & .01169 & .01170 & .01170 & .01960 & .01960\\
+\bottomrule
+\end{tabular}
+\end{table}
+P has lower MSE in 14 significant comparisons and K in eight (Figure~\ref{fig:packed}). Both cohorts agree on the sign in all 22. Of P's advantages, nine occur at FP32 and five at INT8. K has three at FP32 and five at INT4. Both archives hold every record and use the same softmax read in 21 cells. Two comparisons remain inconclusive after correction. In the 2,048-write, 64 KiB INT4 case, P reserves a matrix but selects a softmax read that ignores it. P wins on 34 of 64 seeds there, yet its mean error is higher. Mean loss and frequency of winning measure different outcomes.
+
+\paragraph{Accounting for ten records.}
+At 512 writes and 16 KiB, an INT4 archive holds 512 full-width pairs (Table~\ref{tab:packed}). The hybrid spends 320 bytes on its matrix and stores 502 pairs. The difference K minus P is $-.01244$ with interval $[-.01408,-.01080]$. At the same cap, INT8 permits 292 pairs for K and 282 for P. The difference then favors P by $.01202$ with interval $[.00902,.01502]$. At the stronger noise level of 1.5, the INT8 ordering reverses, with MSE $.76802$ for P and $.74770$ for K.
+
+\paragraph{Separating correction from selection.}
+We replayed both cohorts with the 90 previously selected layouts and read and write parameters from commit \href{https://github.com/Summer110622/SummerDeltaAttention/tree/146787da006c72f6ea79ba514a22a71786a1bbc1}{\texttt{146787d}}. We changed the numerical rules, including the threshold for projected keys, then ran the full search again. Averaging equally across the 45 cells, P scored $.21072$ originally, $.21066$ with the old settings and $.21059$ after refitting. K scored $.22677$, $.22551$ and $.22439$. Improvements were uneven. For 128 writes and 3 KiB, INT4 P worsened from $.16480$ to $.16582$.
+
+\paragraph{Independent replication.}
+The two original cohorts are reused data. We therefore applied the refitted settings unchanged to 64 further seeds (3200000--3200063), with a separate Holm correction over the same 45 tests. All 22 previously significant effects remained significant with the same sign. K additionally won at 128 writes, 4 KiB and INT8, with a difference of $-.02211$ and interval $[-.03079,-.01344]$. These streams produced 14 wins for P and nine for K, 21 exact ties and one inconclusive result.
+
+\paragraph{Allowing the storage format to vary.}
+Both methods chose INT4 for the two smallest original ceilings at each length, INT8 for the next two and FP32 for the last. In both the original and new samples, K had lower mean MSE in five cells and nine tied. P had lower mean MSE at 512 writes and 8 KiB. This last difference was inconclusive under the 45-test correction in each sample (adjusted $p=.139$ and $.242$). On the original seeds K minus P there was $+.01317$ for noise zero, $+.00788$ for $.4$ and $-.00936$ for 1. The average depends on how frequently noisy queries occur. At 100 KiB and 512 writes, FP32 minus INT8 for K is $-1.44\cdot10^{-5}$, interval $[-3.08,0.20]\cdot10^{-5}$.
+
+\subsection{When the smallest budget matters}
+The original 512-write grid starts at 8 KiB. We explored eight additional ceilings using the same 16 development seeds and search grid, allowing both methods to choose width and precision. We replayed the original audit samples of 32 and 64 seeds (3120000--3120031 and 3160000--3160063) and used the new 64 seeds for confirmation. Each repetition has a separate Holm correction across eight comparisons. We report the new sample in Table~\ref{tab:extra}. It shares streams with the preceding replication and adds no independent seeds to that sample.
+
+\begin{table}[t]
+\centering
+\caption{Additional storage ceilings at 512 writes. Both families selected INT4. The interval is a pointwise paired 95\% interval for K minus P. Stars denote significance after Holm correction over these eight ceilings.}
+\label{tab:extra}
+\small
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}rrrrl@{}}
+\toprule
+KiB & P & K & K minus P & 95\% interval\\
+\midrule
+3 & .59849 & .62627 & $+.02778^*$ & $[+.02530,+.03025]$\\
+4 & .54894 & .56739 & $+.01844^*$ & $[+.01572,+.02116]$\\
+6 & .46503 & .47239 & $+.00736^*$ & $[+.00504,+.00968]$\\
+10 & .29183 & .29221 & $+.00038$ & $[-.00213,+.00290]$\\
+12 & .20037 & .18769 & $-.01267^*$ & $[-.01525,-.01009]$\\
+14 & .12197 & .12341 & $+.00145$ & $[-.00112,+.00401]$\\
+15 & .07530 & .07318 & $-.00211$ & $[-.00442,+.00020]$\\
+17 & .02055 & .02055 & $0$ & $[0,0]$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+P won at 3, 4 and 6 KiB in all three repetitions. K won at 12 KiB in all three. At 3 KiB P stores 86 records and K stores 96. On the new seeds P's mean advantage was $.00282$ for independent values and $.05273$ for the linear signal fraction $.8$. At 12 KiB both chose 16-dimensional keys. K kept all 512 records while P held 504. At 17 KiB both stored all 512 full-width keys. This grid establishes no universal crossover point.
+
+\paragraph{Tuning and working memory.}
+With the selected dimensions fixed, averaging over the original 15 ceilings and both original cohorts, INT4 K scored $.28880$ initially, $.09822$ after gate tuning and $.07845$ after joint selection. INT4 P scored $.27879$, $.09304$ and $.08498$.
+
+For 512 writes and 16 KiB, warm median wall times over 21 batches of 128 queries to K on a Xeon Platinum 8573C were $.33$, $.87$ and $1.32$ ms for FP32, INT8 and INT4. Additional peak allocations tracked by Python and NumPy were approximately 189, 592 and 1,176 KiB. This includes the returned batch and temporary arrays. The input and stored payload predate tracing. The wider scans and read rules differ. These measurements describe one CPU implementation with single-threaded BLAS and do not bound total process memory.

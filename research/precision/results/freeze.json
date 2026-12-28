@@ -1,0 +1,12 @@
+{
+  "run.py": "afb71165063fa5ffb859682ffcf0f48821410f96b45efb622b66b7a5abe03621",
+  "memory.py": "c51270cb3461020ea199f52bb66ec6d6a56926a34c240e21d7227403ff62cea8",
+  "codec.cpp": "34a6ebb1a9c4e787d3ab826734752926fb50d80798b615b2bbaeceb4a09273a4",
+  "protocol.md": "bad2039fa22b8169c34870da660f922ef634cf909d523153456f044918ebdfd9",
+  "../experiment.py": "bef2e8b51fd9e89b3fa44f06c60c8bfba530fb46968598cdb8ad5905c6087786",
+  "results/policy.json": "3eb8a1e10a09ddc2d46ea76292ebf2c8f29d32fb501dfec41371bff7628691b2",
+  "results/development.csv": "63f9e1cf5e462bad56dade02bd8e8916738a8e0275678cde690fbccb83f2106a",
+  "integrity.py": "42f8ec2c3012d0b44174dbed65c98b43258c08ca12169fc0d51ae362883fffcd",
+  "policy.py": "036dab8911d28d97d041683cea694cb0d2e4f0b01f9d20245b2bde84f9145627",
+  "../sda_v3/numerics.py": "a3e0d711dffb0e6131cfa54ae760193fec1054cb9a62d51bcb6d1d2c3f719981"
+}

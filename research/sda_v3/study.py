@@ -7,6 +7,10 @@ import pandas as pd
 import sys, json
 from scipy.special import expit
 from scipy.stats import t
+if __package__:
+    from .numerics import bank_id, real_array, signal_of_units, top_matches, unit_rows, VALUE_LIMIT
+else:
+    from numerics import bank_id, real_array, signal_of_units, top_matches, unit_rows, VALUE_LIMIT
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from experiment import make_data,queries_for,state_update
 OUT=Path(__file__).resolve().parent/'data'
@@ -37,9 +41,9 @@ def legacy():
             row=[n,seed]
             for b in [n//2,n//2+10]:
                 a=perm[:b]
-                sc=q@k[a].T
-                j=a[sc.argmax(1)]
-                g=(sc.max(1)[:,None]>=.75)
+                j,scores,_,_=top_matches(q@k[a].T,q,k[a])
+                j=a[j]
+                g=(scores[:,None]>=.75)
                 if b==n//2: row.append(mse(q@s+g*(v[j]-k[j]@s)-v[ids]))
                 row.append(mse(g*v[j]-v[ids]))
             rows.append(row)
@@ -70,10 +74,9 @@ def dataset(n,seed,alpha):
     t=np.tile(ids,len(SIG))
     return k,v,a,lost,c,qs,t
 def match(k,q,a):
-    sc=q@k[a].T
-    j=a[sc.argmax(1)]
-    s=np.partition(sc,-2,axis=1)[:,-2:]
-    return j,s[:,1],s[:,1]-s[:,0]
+    x=k[a]
+    j,s,gap,_=top_matches(q@x.T,q,x)
+    return a[j],s,gap
 def gate(score,gap,params):
     w,tau,h=params
     x=score+w*gap-tau
@@ -209,10 +212,9 @@ if __name__=='__main__' and 'fit' in sys.argv:
 
 def signal(k,v):
     """Unbiased for the linear component variance, using only retained data."""
-    b=len(k)
-    return float(D*(np.sum((k.T@v)**2)-np.sum((k*k).sum(1)*(v*v).sum(1)))/(P*b*(b-1)))
+    return signal_of_units(unit_rows(k),v)
 def pick(k,v,i):
-    return .8 if signal(k[i],v[i])>=.4 else 0.
+    return bank_id(signal(k[i],v[i]))
 def final_rate(data,params,n,alpha):
     k,v,a,lost,c,q,t=data
     m=state_update(k[lost],v[lost],params[f'{n}-{alpha}-miss'])
@@ -230,8 +232,12 @@ if __name__=='__main__' and 'lock' in sys.argv:
 def online(k,v,seed,pars):
     """One pass. B slots, one d x p matrix. After sealing, replace it in place."""
     n=len(k); b=n//2
+    k=unit_rows(k)
+    v=real_array(v)
+    if np.max(np.abs(v))>VALUE_LIMIT:
+        raise ValueError(f'Value magnitude exceeds {VALUE_LIMIT:g}')
     X=k[:b].copy(); V=v[:b].copy()
-    alpha=pick(X,V,np.arange(b))
+    alpha=bank_id(signal_of_units(X,V))
     pre=f'{n}-{alpha}-'
     beta=pars[pre+'miss']
     S=np.zeros((D,P))
@@ -265,7 +271,7 @@ def run_test(n,seed,alpha,pars):
     sp=ridge(k,v,a,get('finalP'),m)
     sk=ridge(k,v,c,get('finalK'),np.zeros((D,P)))
     X,V,SP,param=online(k,v,seed,pars)
-    assert np.array_equal(X,k[a]) and np.array_equal(V,v[a]) and np.allclose(sp,SP,rtol=0,atol=1e-12)
+    assert np.array_equal(X,unit_rows(k[a])) and np.array_equal(V,v[a]) and np.allclose(sp,SP,rtol=0,atol=1e-12)
     assert k[c].nbytes+v[c].nbytes<=X.nbytes+V.nbytes+SP.nbytes
     j,s,gap=match(k,q,a)
     u,h,hgap=match(k,q,c)
@@ -303,8 +309,8 @@ def full():
         q=queries_for(k,ids,z,1.)
         s=state_update(k,v,.05)
         scores=q@k.T
-        j=scores.argmax(1)
-        g=(scores.max(1)[:,None]>=.75)
+        j,best,_,_=top_matches(scores,q,k)
+        g=(best[:,None]>=.75)
         w=np.exp(32*(scores-scores.max(1)[:,None])); w/=w.sum(1,keepdims=True)
         rows.append([seed,g.mean(),(j==ids).mean(),mse(q@s+g*(v[j]-k[j]@s)-v[ids]),
                      mse(v[j]-v[ids]),mse(w@v-v[ids])])

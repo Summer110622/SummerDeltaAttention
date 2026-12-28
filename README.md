@@ -9,7 +9,9 @@ Summer Delta Attention v5-Gated (SDA-5) combines a **no-decay delta-rule fast-we
 
 [Paper](papers/v3/SDA-v3-EN.pdf) · [LaTeX](papers/v3/SDA-v3-EN.tex) · [Experiments, data and Japanese guide](research/sda_v3/README.md)
 
-The V3 study routes only rejected and evicted records to the delta state. The revised hybrid reduced average reconstruction MSE versus a larger, regression-assisted archive under the same persistent array budget in six synthetic settings. The advantage reversed under sustained strong noise. The [research implementation](research/sda_v3/sda_v3.py) is separate from the package API described below.
+The V3 study routes only rejected and evicted records to the delta state. The revised hybrid reduced average reconstruction MSE versus a larger, regression-assisted archive under the same persistent array budget in six synthetic settings with FP64 storage and 32-dimensional keys. The advantage reversed under sustained strong noise. The [research implementation](research/sda_v3/sda_v3.py) is separate from the package API described below.
+
+The [precision study](research/precision/README.md) varies the archive and recurrent state together across FP32, INT8 and packed INT4. At fixed precision, the hybrid wins 14 of 45 comparisons and the archive wins eight after Holm correction. All 22 effects replicate on 64 new seeds, which add one archive win. With each method free to select its format, the archive has lower mean MSE in five of the original 15 settings, the hybrid in one (inconclusive), and nine tie. In [additional trials](research/precision/replications/summary.csv) at 512 writes the hybrid wins at 3, 4 and 6 KiB, and the archive wins at 12 KiB. The ceilings cover persistent arrays only. The [switching study](research/sda_v3/switching_results/README.md) tests changes in query noise for the FP64 reference.
 
 ## Algorithm
 
@@ -28,7 +30,7 @@ The bounded archive samples write positions with Algorithm R when there are no r
 ## Quick start
 
 ```bash
-python -m pip install -e ".[research]"   # research extra: pandas + matplotlib (library alone needs only NumPy)
+python -m pip install -e ".[research]"   # research extra: pandas + matplotlib + scipy (library alone needs only NumPy)
 python -m examples.quickstart
 python -m unittest discover -s tests -v
 ```

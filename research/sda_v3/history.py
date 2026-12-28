@@ -1,12 +1,15 @@
 """Final iteration. Adapt noise weights using only earlier queries of the same stream."""
-from posterior import *
+if __package__:
+    from .posterior import *
+else:
+    from posterior import *
 from scipy.special import softmax
 H=32
 SEEDS=range(991000,991032)
 
 def adapt(q,X,V,S,n,sc):
     scores=q@X.T
-    exact=scores.max(1)>=(1-1e-12)
+    slots,_,_,exact=top_matches(scores,q,X)
     # Evidence for each noise level. Exact hit is an atom under level 0.
     m=n-len(X)
     L=[np.exp(np.interp(scores,*table(s))) for s in NOISE[1:]]
@@ -18,8 +21,9 @@ def adapt(q,X,V,S,n,sc):
     pi=softmax(c[pos]-c[np.maximum(pos-H,0)],axis=1)
     def read(prior):
         hit=sum(l*prior[:,j+1,None] for j,l in enumerate(L))
-        out=(hit@V+m*(prior@sc)[:,None]*(q@S))/(prior*Z).sum(1,keepdims=True)
-        out[exact]=V[scores[exact].argmax(1)]
+        den=(prior*Z).sum(1,keepdims=True)
+        out=(hit/den)@V+(m/den)*(prior@sc)[:,None]*(q@S)
+        out[exact]=V[slots[exact]]
         return out
     return read(pi),read(np.full_like(pi,.25))
 

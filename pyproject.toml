@@ -13,7 +13,7 @@ authors = [{name = "summer"}]
 license = {text = "MIT"}
 
 [project.optional-dependencies]
-research = ["pandas>=2.0", "matplotlib>=3.7"]
+research = ["pandas>=2.0", "matplotlib>=3.7", "scipy>=1.10"]
 trainable = ["torch>=2.3", "numpy>=1.24"]
 
 [tool.setuptools.packages.find]

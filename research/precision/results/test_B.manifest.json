@@ -1,0 +1,8 @@
+{
+  "bytes": 1774910,
+  "cohort": "B",
+  "file": "test_B.csv.gz",
+  "freeze_sha256": "33fd390104f55df4f7d141744ef3a9d5463bf91405d7c2c033eed5d60c92abb1",
+  "schema": "precision-cohort-v1",
+  "sha256": "b623b352106f30b16830b362eadc2d78692dcab7c753f78105e7acaeb86d35bf"
+}
