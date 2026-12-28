@@ -1,0 +1,11 @@
+{
+  "replicate.py": "0524991a6370f53507056ee97f9b7787bf533cc9822fd0f6af814d66dc870ab5",
+  "results/freeze.json": "33fd390104f55df4f7d141744ef3a9d5463bf91405d7c2c033eed5d60c92abb1",
+  "replications/prior.json": "47162c4587411086a97752d88c6cfd076bccbc18235a7f09b62a1ce87caa0ec5",
+  "replications/extra.json": "6cc0e69a695d6523bf23ff64d85372d35d6f9be4b3ae177df19c16a114b7fd7b",
+  "replications/fixed.csv.gz": "c6e70c06486c1bebacf2499b912117809d157d220a4e3a733107306719a343fc",
+  "replications/fresh.csv.gz": "9b7a5811eb4b9db2ed6e577174f85fb854b46efc634f930c39e40c4c2fe68e6d",
+  "replications/extra32.csv.gz": "1ea51b28f3f6b7e151fcfa70e209aad6b7552540fdc4b1223753d718591cde15",
+  "replications/extra64.csv.gz": "8e36099d9268b9b0705ef0bd342f2be6dc7c61e9cae1e3df3deb9caada5bc2d2",
+  "replications/extra_fresh.csv.gz": "31dc7e5a8132fd7e9d9920c10e586e975322fd73edcadc7249712ca5926a1689"
+}

@@ -1,5 +1,6 @@
 """Bounded, single-pass storage for the precision study. Run on Linux with g++."""
 import ctypes as ct
+from math import gamma
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -7,6 +8,19 @@ import subprocess
 import tempfile
 
 import numpy as np
+
+from research.sda_v3.numerics import signal_of_units
+
+# For rotationally invariant 32-D keys, the squared projection length
+# onto 16 coordinates is Beta(8, 8). Off-diagonal products see (E R)^2.
+SIGNAL_SCALE = {32: 1., 16: (gamma(8.5)*gamma(16)/(gamma(8)*gamma(16.5)))**2}
+
+
+def _unmasked(a):
+    if np.ma.is_masked(a):
+        raise ValueError("Masked data are not supported")
+    return np.asarray(a)
+
 
 
 @lru_cache(maxsize=1)
@@ -26,10 +40,10 @@ def library():
 
 
 def unit(a):
-    x = np.asarray(a)
+    x = _unmasked(a)
     if x.dtype.kind not in 'iuf' or x.ndim != 2 or not np.isfinite(x).all():
         raise ValueError('Expected a finite real matrix')
-    x = np.asarray(x, dtype=np.float64)
+    x = np.asarray(x, dtype=np.float64, order='C')
     peak = np.abs(x).max(axis=1, keepdims=True)
     if np.any(peak == 0) or not np.isfinite(peak).all():
         raise ValueError('Zero or unrepresentable key after projection')
@@ -75,8 +89,8 @@ class Layout:
 def store(layout, keys, values, draws, beta):
     """Return the only persistent data array. Caller supplies the event stream."""
     s = layout
-    k, v, j = map(np.asarray, (keys, values, draws))
-    if (k.shape != (s.n, 32) or v.shape != (s.n, 16) or v.dtype.kind not in 'iuf'
+    k, v, j = map(_unmasked, (keys, values, draws))
+    if (np.ma.is_masked(beta) or k.shape != (s.n, 32) or v.shape != (s.n, 16) or v.dtype.kind not in 'iuf'
             or not np.isfinite(v).all() or np.any(v > 1e10) or np.any(v < -1e10)
             or j.shape != (s.n,) or j.dtype.kind not in 'iu' or np.any(j < 0)
             or np.any(j > np.arange(s.n)) or not 0 <= beta <= 1):
@@ -94,7 +108,7 @@ def store(layout, keys, values, draws, beta):
 
 
 def expand(s, payload):
-    if (payload.dtype != np.uint8 or payload.shape != (s.size,)
+    if (np.ma.is_masked(payload) or payload.dtype != np.uint8 or payload.shape != (s.size,)
             or not payload.flags.c_contiguous):
         raise ValueError('Wrong storage buffer')
     x = np.empty((s.b, s.d), np.float32)
@@ -102,19 +116,20 @@ def expand(s, payload):
     state = np.zeros((16, s.d), np.float32)
     library().expand(s.b, s.d, s.bits, payload.ctypes.data, int(s.method == 'P'),
                      x.ctypes.data, y.ctypes.data, state.ctypes.data)
-    if not np.isfinite(y).all() or not np.isfinite(state).all():
-        raise ValueError('Nonfinite decoded array')
-    return unit(x), y, state.T
+    if not all(np.isfinite(a).all() for a in (x, y, state)) or not x.any(axis=1).all():
+        raise ValueError('Invalid decoded array')
+    # FP32 keys were already normalized once, just like the query.
+    # A second rounding can move an exact match behind an adjacent FP32 key.
+    return (x if s.bits == 32 else unit(x)), y, state.T
 
 
 def ridge(x, y, state, penalty):
     if penalty < 0:
-        # Optional empirical signal rule from the retained pairs alone. When
-        # the projected signal is weak, keep the unregularized fallback.
-        b, d = x.shape
-        z, v = x.astype(float), y.astype(float)
-        off = np.sum((z.T @ v)**2) - np.sum((z*z).sum(1)*(v*v).sum(1))
-        penalty = -penalty if d*off/(16*b*(b-1)) >= .4 else 0.
+        # The projection changes the scale of the statistic before coding.
+        # No additional correction is assumed for quantization distortion.
+        threshold = .4 * SIGNAL_SCALE[x.shape[1]]
+        score = signal_of_units(x, y, threshold=threshold)
+        penalty = -penalty if score >= threshold else 0.
     if not penalty:
         return state
     return np.linalg.solve(x.T @ x + penalty*np.eye(x.shape[1], dtype=np.float32),
@@ -157,6 +172,9 @@ def read(s, payload, queries, params):
 
 def _read(s, payload, queries, params):
     x, y, state = expand(s, payload)
+    queries = _unmasked(queries)
+    if queries.ndim != 2 or queries.shape[1] != 32:
+        raise ValueError("Expected a matrix of 32-dimensional queries")
     q = unit(queries[:, :s.d])
     idx, top, gap, scores = features(q, x)
     if params['gate'] == 'soft':

@@ -93,7 +93,8 @@ def config(s, index):
 
 def checksums():
     files = ['run.py', 'memory.py', 'codec.cpp', 'protocol.md', '../experiment.py',
-             'results/policy.json']
+             'results/policy.json', 'results/development.csv', 'integrity.py',
+             'policy.py', '../sda_v3/numerics.py']
     return {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in files}
 
 
@@ -153,9 +154,11 @@ def evaluate(s, inputs, policy):
 
 
 def test():
+    from .integrity import policy_id, record_cohort
     if checksums() != json.loads((OUT/'freeze.json').read_text()):
         raise ValueError('Code, protocol or policy changed after development')
     policies = json.loads((OUT/'policy.json').read_text())
+    ids = {name: policy_id(name, p) for name, p in policies.items()}
     start = time.time()
     for cohort, seeds in TEST.items():
         if ('A' in sys.argv or 'B' in sys.argv) and cohort not in sys.argv:
@@ -168,14 +171,15 @@ def test():
                     used, errors = evaluate(s, inputs, policies[key(s)])
                     for sigma, scores in zip(NOISE, errors):
                         rows.append([cohort,seed,n,a,s.cap,s.bits,s.method,s.d,s.b,
-                                     used,s.state_bytes,sigma,*scores])
+                                     used,s.state_bytes,ids[key(s)],sigma,*scores])
             print('test', cohort, n, round(time.time()-start, 2), flush=True)
         df = pd.DataFrame(rows, columns=['cohort','seed','n','alpha','cap','bits','method',
-                                         'd','b','bytes','state_bytes','sigma',
+                                         'd','b','bytes','state_bytes','policy_id','sigma',
                                          'base','gate_only','tuned','soft32'])
         assert df.bytes.le(df.cap).all() and np.isfinite(df.tuned).all()
         df.to_csv(OUT/f'test_{cohort}.csv.gz', index=False,
                   compression={'method':'gzip', 'mtime':0, 'compresslevel':4})
+        record_cohort(OUT, cohort)
 
 
 if __name__ == '__main__':

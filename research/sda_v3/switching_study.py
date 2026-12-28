@@ -8,11 +8,17 @@ import pandas as pd
 from scipy.special import expit, logsumexp, softmax
 from scipy.stats import t
 
-from numerics import top_matches, unit_rows
-from switching import HAZARDS, transition
-from sda_v3 import DiscardMemory, LEVELS, _kernel
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from experiment import make_data, queries_for
+if __package__:
+    from .numerics import real_array, top_matches, unit_rows
+    from .switching import HAZARDS, level_prior, log_transition
+    from .sda_v3 import DiscardMemory, LEVELS, _kernel
+    from ..experiment import make_data, queries_for
+else:
+    from numerics import real_array, top_matches, unit_rows
+    from switching import HAZARDS, level_prior, log_transition
+    from sda_v3 import DiscardMemory, LEVELS, _kernel
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from experiment import make_data, queries_for
 
 OUT = Path(__file__).resolve().parent / "switching_results"
 DEV = range(1800000, 1800016)
@@ -51,11 +57,15 @@ def features(mem, qs, seed):
     j, _, _, exact = top_matches(scores, qs, x)
     fallback = qs @ mem.state
     mass = np.full((len(qs), 4), m, dtype=float)
-    outputs = m*mem.scale[None, :, None]*fallback[:, None, :]
+    # Store conditional predictions instead of unnormalized numerators.
+    # A raw likelihood times a valid 1e293 value can exceed FP64 range.
+    outputs = mem.scale[None, :, None]*fallback[:, None, :]
     for i, s in enumerate(LEVELS[1:], start=1):
         likelihood = np.exp(np.interp(scores, *_kernel(s)))
         mass[:, i] += likelihood.sum(axis=1)
-        outputs[:, i] += likelihood @ y
+        norm = mass[:, i:i+1]
+        outputs[:, i] *= m / norm
+        outputs[:, i] += (likelihood / norm) @ y
     loge = np.log(mass/mem.n)
     loge[exact] = [0., -1000., -1000., -1000.]
     outputs[exact] = y[j[exact], None, :]
@@ -65,13 +75,18 @@ def features(mem, qs, seed):
 
 
 def switching_prior(loge, hazards):
-    rates = np.array(hazards)[:, None]
-    p = np.full((len(loge), len(hazards), 4), .25/len(hazards))
+    loge = real_array(loge)
+    rates = real_array(hazards)
+    if rates.ndim != 1 or not rates.size or np.any((rates <= 0) | (rates > 1)):
+        raise ValueError("Expected reset probabilities in (0,1]")
+    if loge.ndim != 3 or loge.shape[-1] != 4:
+        raise ValueError("Expected log evidence with shape (streams, queries, 4)")
+    rates = rates[:, None]
+    p = np.full((len(loge), len(hazards), 4), -np.log(4 * len(hazards)))
     out = np.empty_like(loge)
-    evidence = np.exp(loge - loge.max(axis=-1, keepdims=True))
     for i in range(loge.shape[1]):
-        out[:, i] = p.sum(axis=1)
-        p = transition(p, evidence[:, i], rates)
+        out[:, i] = level_prior(p)
+        p = log_transition(p, loge[:, i], rates)
     return out
 
 
@@ -89,8 +104,12 @@ def adaptive_prior(loge):
 
 
 def predictions(pi, mass, outputs):
-    return (np.einsum("ijk,ijkl->ijl", pi, outputs)
-            / (pi*mass).sum(axis=-1, keepdims=True))
+    weights = pi * mass
+    weights /= weights.sum(axis=-1, keepdims=True)
+    result = np.einsum("ijk,ijkl->ijl", weights, outputs)
+    if not np.isfinite(result).all():
+        raise FloatingPointError("Nonfinite batched prediction")
+    return result
 
 
 def samples(seeds):

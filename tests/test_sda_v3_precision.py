@@ -86,9 +86,12 @@ class PrecisionStorage(unittest.TestCase):
             self.assertEqual(buf.nbytes, s.size)
             state = expand(s, buf)[2]
             limit = (1 << (bits-1))-1
-            np.testing.assert_allclose(state[7], np.rint(.125*limit)/limit)
+            # The guard may shrink the common scale. The two signed codes
+            # retain the original ratio even when the scale is corrected.
+            np.testing.assert_allclose(state[7]/state[6], np.rint(.125*limit)/limit)
             np.testing.assert_array_equal(state[:6], 0.)
-            np.testing.assert_array_equal(state[6], 1.)
+            self.assertTrue(np.all((state[6] > .99) & (state[6] <= 1.)))
+            self.assertTrue(np.all((state.astype(float)**2).sum(0) <= 1 + .125**2))
 
     def test_state_matches_an_independent_packed_recurrence(self):
         rng = np.random.default_rng(41890)
@@ -100,9 +103,15 @@ class PrecisionStorage(unittest.TestCase):
                 s = Layout(128, 3072, bits, d, 'P')
                 limit = 2**(bits-1)-1
 
-                def quant(x):
+                def quant(x, bound=None):
                     scale = abs(x).max(axis=-1, keepdims=True)/limit
-                    return np.rint(x/np.where(scale == 0, 1, scale))*scale
+                    codes = np.rint(x/np.where(scale == 0, 1, scale))
+                    if bound is not None:
+                        energy = np.cumsum((codes*scale).astype(float)**2, axis=1)[:, -1]
+                        over = energy*(1+2.**-46) > bound
+                        factor = np.sqrt(bound[over]/energy[over])*(1-2.**-21)
+                        scale[over, 0] *= factor.astype(np.float32)
+                    return codes*scale
 
                 x, y = quant(unit(keys[:, :d])), quant(values)
                 slots = np.arange(128)
@@ -117,7 +126,11 @@ class PrecisionStorage(unittest.TestCase):
                     u = a*inv
                     pred = np.cumsum(state*u, axis=1)[:, -1]
                     step = np.float32(.2)*(y[discarded]-pred)
-                    state = quant(state + step[:, None]*u)
+                    beta = float(np.float32(.2))
+                    old = np.cumsum(state.astype(float)**2, axis=1)[:, -1]
+                    bound = (old + beta/(2-beta)*y[discarded].astype(float)**2)*(1-2.**-46)
+                    candidate = quant(state + step[:, None]*u, bound)
+                    state = np.where(step[:, None] == 0, state, candidate)
                 raw = store(s, keys, values, draws, .2)
                 xx, yy, actual = expand(s, raw)
                 np.testing.assert_array_equal(xx, unit(x[slots[:s.b]]))
@@ -136,14 +149,16 @@ class PrecisionStorage(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose(512, 9999)
 
-    def test_unstable_integer_recurrence_stops_before_conversion(self):
+    def test_previously_unstable_integer_recurrence_is_bounded(self):
         s = Layout(2048, 32768, 4, 32, 'P')
         k, v = np.zeros((s.n, 32)), np.zeros((s.n, 16))
         k[:, 0] = 1.
         k[s.b, 1:21], k[s.b+1:, 1:21] = 4/7, -1/7
         v[s.b] = 1e10
-        with self.assertRaises(FloatingPointError):
-            store(s, k, v, np.arange(s.n), .2)
+        raw = store(s, k, v, np.arange(s.n), .2)
+        actual = expand(s, raw)[2].astype(float)
+        norms = np.linalg.norm(actual, axis=0)
+        self.assertTrue(np.all((norms > 0) & (norms <= 2.01e9)))
 
     @unittest.skipUnless(importlib.util.find_spec('pandas'), 'Requires pandas')
     def test_policies_and_direct_replay(self):

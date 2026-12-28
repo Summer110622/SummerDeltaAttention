@@ -55,3 +55,7 @@ jobs:
       - run: python research/sda_v3/verify_runtime.py
       - run: cd research/sda_v3 && sha256sum -c revision.sha256
       - run: python -m research.precision.summarize --check
+      - run: python -m research.precision.replicate --check
+      - run: python -m research.precision.stress --check
+      - run: cd research/precision && sha256sum -c sensitivity.sha256
+      - run: python -m research.precision.sensitivity --check

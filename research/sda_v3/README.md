@@ -15,6 +15,8 @@
 3. 強いノイズで固定ゲートが負けるため、全候補と「記録なし」の尤度を使う方式を追加した。続いて直近32件を使う方法を試し、ノイズが毎回変わると破綻したため、一定ノイズと独立ノイズの両仮説を比較する方法を検証した。
 4. 近接キーの内積がどちらも1に丸められる場合、正規化後のベクトルを直接引いて距離を比較する。設定選択は同じ正規化と集計手順を用い、計算した推定値が0.4ちょうどなら高信号側を選ぶ。大きな値の二乗和と尤度による重み付けの順序を修正し、更新値と出力の有限性を検査する。
 5. 区間ごとのノイズ変化を追う方式 switching を追加した。履歴を持たない方式と従来の32件窓の両方を同じ評価データで比較する。
+6. 信号推定で大きな対角項を引くときの桁落ちや閾値付近を検知し、必要時は入力浮動小数点数を共通分母の整数にして非対角項を直接集計する。内積が1から離れていても順位が丸めに左右される場合は候補の内積を同じ方法で再計算する。
+7. switching の12個の重みを対数で保持し、長い履歴の後でも重みを回復できるようにした。一括評価でも値との積を取る前に重みを正規化する。切替周期を変えた56条件と量子化時の増幅反例を追加した。
 
 ## 読む順番
 
@@ -23,6 +25,7 @@
 - 表7　強いノイズを開発条件に加え、別の64シードで検証。候補全体を使うとPは改善するがKも改善する。
 - 表8　さらに別の32シードで、履歴が有効かを判定する読み出しを検証。強いノイズが続くとKが有利。毎回変わる場合は履歴なしがわずかに良い。
 - 表9　新しい32シードで、ノイズが一定、毎回独立、区間ごとに変化する計8条件を検証。区間が切り替わった直後4件の平均も分けて記録する。
+- 表10・11　保存精度ごとの512件の比較と追加の8予算。元の64シードの再評価と、再調整後の設定を固定した新しい64シードの結果を分けて示す。
 - MSEは1成分あたりの二乗誤差で小さいほど良い。異なるシード群の値を引いて改善量にしない。95%区間の単位はクエリではなく乱数シード。履歴実験は各シード内で系列長3種と信号2種を平均した。いずれも合成データ、書き込み後の既出対象の再構成。新しい文書や未知の言語タスクに対する汎化は未検証。
 - 保存容量は主要配列だけを数えた。Kの回帰行列は読出し時に再計算可能として永続容量には含めない。後段の尤度参照表、履歴、作業メモリは別。ピークRAM、GPU速度、学習性能の比較ではない。
 
@@ -65,6 +68,7 @@ python posterior.py fit test
 python history.py
 python robust.py
 python switching_study.py fit test
+python periods.py
 python figures.py  # papers/v3/ の図を再生成
 python sda_checks.py
 python check_sda_math.py
@@ -94,6 +98,13 @@ python -m research.precision.policy
 python -m research.precision.summarize
 python -m research.precision.plot
 python -m research.precision.profile_reads
+python -m research.precision.replicate fit test
+python -m research.precision.stress
+python -m research.precision.sensitivity
+python -m research.precision.summarize --check
+python -m research.precision.replicate --check
+python -m research.precision.stress --check
+python -m research.precision.sensitivity --check
 ~~~
 
 ## 旧版の回帰テスト

@@ -4,6 +4,7 @@ From `research/sda_v3`, install the dependencies in `requirements.txt` and run
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python switching_study.py fit test
+python periods.py
 ```
 
 The command replaces the files in this directory. The `test` argument alone uses the stored `selected.json` and checks that it agrees with the runtime. For online use, call `mem.read(query, mode="switching")` after sealing a `DiscardMemory`. Call `mem.reset_history()` when starting a new stream. The existing `adaptive` and new `switching` readers maintain separate histories.
@@ -12,7 +13,7 @@ The command replaces the files in this directory. The `test` argument alone uses
 
 The state is a probability distribution over a reset rate and the current noise level. The three rates and the four levels each start equally probable. The marginal level probabilities supply the prior **before** reading the current query. To predict the next level, multiply the joint distribution by the current level evidence, normalize over all entries, and then, for each rate h, replace fraction h of that row's mass with a uniform draw over the four levels. A draw can repeat the same level. For h = 1 the noise level is independent between queries. The filter never sees labels, the schedule, or the time of a switch. The likelihood approximation and fallback scale bank are shared by all three policies.
 
-The selected rates are 0.002, 0.03 and 1. The filter holds 12 FP64 probabilities and three FP64 rate constants (96 and 24 bytes). The existing adaptive mode can store 32 four-component FP64 vectors (1,024 bytes). Both modes use the shared likelihood tables. The runtime can hold both histories. These costs are outside the key, value and state payload.
+The selected rates are 0.002, 0.03 and 1. The filter holds 12 FP64 log probabilities and three FP64 rate constants (96 and 24 bytes). Log weights prevent an unlikely rate from being permanently rounded to zero. Batch prediction normalizes within each level before multiplying by stored values. The existing adaptive mode can store 32 four-component FP64 vectors (1,024 bytes). Both modes use the shared likelihood tables. The runtime can hold both histories. These costs are outside the key, value and state payload.
 
 ## Experimental design
 
@@ -28,3 +29,7 @@ This experiment changes the read rule of the FP64 half-retention hybrid P. It ho
 ## Observed trade-off
 
 On the 32 held-out seeds, switching lowered average MSE relative to the previous adaptive rule on all three block schedules. For alternating blocks, switching scored 0.47360 versus 0.53166 for adaptive and 0.48925 for uniform. Immediately after changes, switching still lagged the uniform prior (0.63155 versus 0.55682 over the first four queries). Under independent level draws, switching also slightly increased MSE relative to uniform (0.42607 versus 0.42542). The new mode is optional. It preserves the existing readers for applications with different noise schedules.
+
+## Block length sensitivity
+
+The second command replays the 32 audit seeds 3110000–3110031 at 128 writes, both signal fractions and eight ordered pairs of levels. Each pair alternates every 1, 2, 4, 8, 16, 32 or 64 queries. No rates are refit. See [per-seed results](periods_raw.csv.gz) and [paired comparisons](periods.csv). After averaging the two signal fractions per seed and applying Holm correction over 56 schedules, switching beats the uniform prior in 21, loses in 10 and has no significant difference in 25. The intervals in the table are pointwise.

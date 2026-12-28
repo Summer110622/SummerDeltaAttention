@@ -50,6 +50,50 @@ static void decode(const byte *in, int n, int bits, float *x) {
     }
 }
 
+// Every squared FP32 term is exact in binary64. For at most 32 terms, the
+// usual summation error is < 32*2^-53 / (1-32*2^-53). A 2^-46 margin on each
+// side also covers the few operations in the allowance and comparison.
+// Requires default IEEE nearest rounding, without reassociation or fast math.
+static_assert(std::numeric_limits<double>::is_iec559 &&
+              std::numeric_limits<double>::digits == 53);
+static constexpr double margin = 0x1p-46;
+
+static double energy(const float *x, int n) {
+    double total = 0;
+    for (int i = 0; i < n; ++i) total += double(x[i]) * x[i];
+    return total;
+}
+
+// The decoded column, not its pre-rounding approximation, must obey the
+// energy budget. Shrink only the scale for integers. Recheck actual FP32
+// products so that even subnormal components obey the same bound.
+static bool guarded_encode(float *x, int n, int bits, byte *out, double bound) {
+    float decoded[32];
+    encode(x, n, bits, out);
+    if (bits != 32) decode(out, n, bits, decoded);
+    double current = energy(bits == 32 ? x : decoded, n);
+    for (int attempt = 0; current * (1 + margin) > bound; ++attempt) {
+        // Leave rounding headroom on the first projection. If it is too
+        // small near underflow, halve. Abort instead of returning bad bytes.
+        if (attempt > 160 || !std::isfinite(current)) return false;
+        float factor = attempt ? .5f :
+            float(std::sqrt(bound/current) * (1.0 - 0x1p-21));
+        if (bits == 32) {
+            for (int i = 0; i < n; ++i) x[i] *= factor;
+            encode(x, n, bits, out);
+            current = energy(x, n);
+        } else {
+            float scale;
+            std::memcpy(&scale, out, 4);
+            scale *= factor;
+            std::memcpy(out, &scale, 4);
+            decode(out, n, bits, decoded);
+            current = energy(decoded, n);
+        }
+    }
+    return std::isfinite(current);
+}
+
 static bool update(const byte *pair, byte *state, int d, int bits, float beta) {
     float key[32], value[16], column[32];
     int step = width(d, bits);
@@ -59,17 +103,21 @@ static bool update(const byte *pair, byte *state, int d, int bits, float beta) {
     for (int i=0; i<d; ++i) norm += key[i]*key[i];
     float inv = 1.f/std::sqrt(norm);
     for (int i=0; i<d; ++i) key[i] *= inv;
+    const double ratio = double(beta) / (2.0 - beta);
     for (int j=0; j<16; ++j) {
         decode(state + step*j, d, bits, column);
         float pred = 0;
         for (int i=0; i<d; ++i) pred += key[i]*column[i];
         float gain = beta*(value[j]-pred);
+        if (gain == 0) continue;
+        const double bound = (energy(column, d) +
+                              ratio * double(value[j]) * value[j]) * (1 - margin);
         for (int i=0; i<d; ++i) {
             column[i] += gain*key[i];
             // Reserve headroom for the FP32 ridge fit and query products.
             if (!std::isfinite(column[i]) || std::fabs(column[i]) > 1e30f) return false;
         }
-        encode(column, d, bits, state + step*j);
+        if (!guarded_encode(column, d, bits, state + step*j, bound)) return false;
     }
     return true;
 }

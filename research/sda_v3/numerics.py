@@ -33,9 +33,48 @@ def unit_rows(x):
         return z / np.sqrt(np.sum(z * z, axis=1, keepdims=True))
 
 
-def signal_of_units(x, y):
+def _dyadic_rows(x):
+    """Return integer rows and their common power-of-two denominator."""
+    rows = [[float(a).as_integer_ratio() for a in row] for row in x]
+    den = max(d for row in rows for _, d in row)
+    return [[a * (den // d) for a, d in row] for row in rows], den
+
+
+def _off_diagonal_signal(x, y):
+    """Sum ordered cross-record terms exactly for the given binary inputs.
+
+    At row t the accumulator stores the sum of previous outer products.
+    Twice its dot with the new product counts both orders and no self term.
+    This exceptional path uses integer arithmetic and one final rounding.
+    """
+    n, d = x.shape
+    p = y.shape[1]
+    keys, kd = _dyadic_rows(x)
+    values, vd = _dyadic_rows(y)
+    accum = [[0] * p for _ in range(d)]
+    cross = 0
+    for key, val in zip(keys, values):
+        for a, row in zip(key, accum):
+            if not a:
+                continue
+            for j, b in enumerate(val):
+                if b:
+                    ab = a * b
+                    cross += row[j] * ab
+                    row[j] += ab
+    num = 2 * d * cross
+    den = p * n * (n - 1) * (kd * vd) ** 2
+    bound = np.finfo(float).max
+    if abs(num) > int(bound) * den:
+        return float(bound if num > 0 else -bound)
+    return num / den
+
+
+def signal_of_units(x, y, *, threshold=.4):
     """Estimate shared signal from normalized keys. Saturate out-of-range estimates."""
-    y = real_array(y)
+    x, y = real_array(x), real_array(y)
+    if x.ndim != 2 or y.ndim != 2 or not x.shape[1] or not y.shape[1]:
+        raise ValueError("Expected two nonempty matrices")
     n, d = x.shape
     p = y.shape[1]
     if n < 2 or len(y) != n:
@@ -43,12 +82,22 @@ def signal_of_units(x, y):
     maximum = np.max(np.abs(y))
     if maximum > VALUE_LIMIT:
         raise ValueError(f"Value magnitude exceeds {VALUE_LIMIT:g}")
+    if maximum == 0:
+        return 0.
     # Terms are quadratic in y. Rescale before squaring if the reduction can
     # overflow. The selector only compares the final estimate with 0.4.
     scale = maximum if maximum > 1e140 else 1.
     with np.errstate(under="ignore"):
         v = y / scale
-        off = np.sum((x.T @ v) ** 2) - np.sum((x*x).sum(1) * (v*v).sum(1))
+        diagonal = np.sum((x*x).sum(1) * (v*v).sum(1))
+        off = np.sum((x.T @ v) ** 2) - diagonal
+        # Cauchy bounds the squared total by n times the diagonal. Use
+        # this scale as a conservative cancellation trigger, including the
+        # vicinity of the FP64 bank threshold. It is not an error certificate.
+        guard = 16 * np.finfo(float).eps * max(n, d, p) * n * diagonal
+        threshold = threshold * p * n * (n - 1) / d / scale / scale
+        if abs(off) <= guard or abs(off - threshold) <= guard:
+            return _off_diagonal_signal(x, y)
         estimate = float(d * off / (p * n * (n - 1)))
         bound = np.finfo(float).max
         if abs(estimate) >= bound / scale / scale:
@@ -81,8 +130,18 @@ def top_matches(scores, q, x):
     gap = best - top[:, 0]
     near = best >= 1 - 1e-8
     exact = np.zeros(len(q), dtype=bool)
-    if not near.any():
-        return j, best, gap, exact
+    # A GEMM and a single GEMV can round a near tie differently even
+    # far from cosine 1. Resolve ambiguous dots in a fixed exact order.
+    guard = 64 * x.shape[1] * np.finfo(float).eps
+    for i in np.flatnonzero(~near & (gap <= guard)):
+        slots = np.flatnonzero(scores[i] >= best[i] - 2 * guard)
+        keys, kd = _dyadic_rows(x[slots])
+        (query,), qd = _dyadic_rows(q[i:i+1])
+        dots = [sum(a*b for a, b in zip(query, key)) for key in keys]
+        a, b = sorted(range(len(slots)), key=dots.__getitem__, reverse=True)[:2]
+        j[i] = slots[a]
+        best[i] = dots[a] / (kd * qd)
+        gap[i] = (dots[a] - dots[b]) / (kd * qd)
     exact[near] = _distances(x[j[near]] - q[near]) <= ATOM_DISTANCE
     cutoff = 1 - 2e-8
     for i in np.flatnonzero(near & (top[:, 0] >= cutoff)):

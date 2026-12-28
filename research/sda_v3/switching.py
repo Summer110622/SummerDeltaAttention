@@ -10,16 +10,28 @@ else:
 HAZARDS = (0.002, 0.03, 1.0)
 
 
-def transition(mass, evidence, rates):
-    """Reweight the joint (reset rate, level) probabilities, then predict.
+def log_transition(log_mass, log_evidence, rates):
+    """Update joint log probabilities for one observation per stream.
 
-    The leading axes can index independent streams. The evidence is a vector
-    over noise levels, shared by all rates. rates has shape (num_rates, 1).
+    Keep the posterior mass of *each reset rate* in log space. Normalizing
+    likelihoods alone loses unlikely rates permanently on long streams.
+    Leading dimensions index independent streams. rates has shape (H, 1).
     """
-    weighted = mass * evidence[..., None, :]
-    posterior = weighted / weighted.sum(axis=(-2, -1), keepdims=True)
-    return ((1.0 - rates) * posterior
-            + rates * posterior.sum(axis=-1, keepdims=True) / 4.0)
+    with np.errstate(under="ignore", over="ignore", divide="ignore"):
+        relative = log_evidence - log_evidence.max(axis=-1, keepdims=True)
+        joint = log_mass + relative[..., None, :]
+        per_rate = np.logaddexp.reduce(joint, axis=-1, keepdims=True)
+        normalizer = np.logaddexp.reduce(per_rate, axis=-2, keepdims=True)
+        # A unit hazard has no persistence term (log(0) = -infinity).
+        keep = np.log1p(-rates) + joint
+        redraw = np.log(rates) - np.log(4.) + per_rate
+        return np.logaddexp(keep, redraw) - normalizer
+
+
+def level_prior(log_mass):
+    """Project to the four observable levels without rounding the stored state."""
+    with np.errstate(under="ignore"):
+        return np.exp(np.logaddexp.reduce(log_mass, axis=-2))
 
 
 class SwitchingPrior:
@@ -35,23 +47,27 @@ class SwitchingPrior:
                 or np.any(h <= 0) or np.any(h > 1)):
             raise ValueError("Expected reset probabilities in (0,1]")
         self._rates = h.copy()[:, None]
-        self._mass = np.empty((h.size, 4))
+        self._log_mass = np.empty((h.size, 4))
         self.reset()
 
     def reset(self):
-        self._mass.fill(1.0 / self._mass.size)
+        self._log_mass.fill(-np.log(self._log_mass.size))
+
+    @property
+    def _mass(self):
+        """Diagnostic probability view. Never use rounded entries for updates."""
+        with np.errstate(under="ignore"):
+            return np.exp(self._log_mass)
 
     def prior(self):
         """Predict the next level using only already-observed queries."""
-        return self._mass.sum(axis=0)
+        return level_prior(self._log_mass)
 
     def observe(self, log_evidence):
         e = real_array(log_evidence)
         if e.shape != (4,):
             raise ValueError("Expected four finite log evidence values")
-        with np.errstate(under="ignore", over="ignore"):
-            relative = np.exp(e - e.max())
-            candidate = transition(self._mass, relative, self._rates)
+        candidate = log_transition(self._log_mass, e, self._rates)
         if not np.isfinite(candidate).all():
             raise FloatingPointError("Unrepresentable noise posterior")
-        self._mass = candidate
+        self._log_mass = candidate
