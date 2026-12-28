@@ -1,0 +1,14 @@
+{
+  "128-0.0-finalK": null,
+  "128-0.0-finalP": null,
+  "128-0.8-finalK": 0.5,
+  "128-0.8-finalP": 8.0,
+  "512-0.0-finalK": 128.0,
+  "512-0.0-finalP": null,
+  "512-0.8-finalK": 1.0,
+  "512-0.8-finalP": 32.0,
+  "2048-0.0-finalK": null,
+  "2048-0.0-finalP": null,
+  "2048-0.8-finalK": 4.0,
+  "2048-0.8-finalP": 512.0
+}

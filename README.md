@@ -5,6 +5,12 @@
 
 Summer Delta Attention v5-Gated (SDA-5) combines a **no-decay delta-rule fast-weight state** with a **bounded archive of original key/value pairs** and a **confidence-gated residual correction**. This repository is an educational research prototype, not a pretrained LLM or optimized linear-attention kernel.
 
+## Version 3 manuscript
+
+[Paper](papers/v3/SDA-v3-EN.pdf) · [LaTeX](papers/v3/SDA-v3-EN.tex) · [Experiments, data and Japanese guide](research/sda_v3/README.md)
+
+The V3 study routes only rejected and evicted records to the delta state. The revised hybrid reduced average reconstruction MSE versus a larger, regression-assisted archive under the same persistent array budget in six synthetic settings. The advantage reversed under sustained strong noise. The [research implementation](research/sda_v3/sda_v3.py) is separate from the package API described below.
+
 ## Algorithm
 
 For normalized keys `k` and queries `q`, with `F` of shape `(d_key, d_value)`:

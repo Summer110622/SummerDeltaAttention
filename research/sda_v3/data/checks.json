@@ -1,0 +1,62 @@
+{
+  "seed": 631502,
+  "numpy": "2.3.5",
+  "tolerance": 5e-11,
+  "soft_bounds": {
+    "cases": 720,
+    "no_valid_rows": 231,
+    "max_positive_violation": 6.661338147750939e-16,
+    "empty_example": {
+      "lhs": 1.0,
+      "raw_rhs": 0.5,
+      "corrected_rhs": 1.0
+    }
+  },
+  "top_m": {
+    "cases": 1080,
+    "skipped_clusters": 8672,
+    "top2_witness": {
+      "best_cut_ids": [
+        0,
+        1
+      ],
+      "kth_cut_ids": [
+        0,
+        2
+      ]
+    },
+    "tie_witness": {
+      "nonstrict_ids": [
+        1
+      ],
+      "strict_ids": [
+        0
+      ]
+    }
+  },
+  "inverse_bound": {
+    "cases": 180,
+    "max_inverse_norm_over_bound": 0.9999998019746367,
+    "nonunit_beta1_example_norm": 4.236067977499791
+  },
+  "causal": {
+    "cases": 384,
+    "schedules": [
+      "pre",
+      "post"
+    ],
+    "max_output_error": 1.9984014443252818e-15,
+    "max_state_error": 1.5543122344752192e-15,
+    "max_prefix_change": 0.0,
+    "first_read_prefix_vs_final": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ]
+    ]
+  }
+}
