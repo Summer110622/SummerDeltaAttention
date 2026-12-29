@@ -13,6 +13,12 @@ The V3 study routes only rejected and evicted records to the delta state. The re
 
 The [precision study](research/precision/README.md) varies the archive and recurrent state together across FP32, INT8 and packed INT4. At fixed precision, the hybrid wins 14 of 45 comparisons and the archive wins eight after Holm correction. All 22 effects replicate on 64 new seeds, which add one archive win. With each method free to select its format, the archive has lower mean MSE in five of the original 15 settings, the hybrid in one (inconclusive), and nine tie. In [additional trials](research/precision/replications/summary.csv) at 512 writes the hybrid wins at 3, 4 and 6 KiB, and the archive wins at 12 KiB. The ceilings cover persistent arrays only. The [switching study](research/sda_v3/switching_results/README.md) tests changes in query noise for the FP64 reference.
 
+### Recent and early recall under fixed precision
+
+The [adaptive study](research/adaptive/README.md) combines a recent window, on-overflow state allocation and a calibrated fallback for missing records. With half of the questions drawn from the last 64 of 512 writes and half drawn uniformly, the combined policy reduced MSE against a retuned baseline at all 24 combinations of storage precision and capacity after Holm correction on 128 paired seeds. The same policies increased error on the first 64 records in 16 cells. Fitting for uniform recall alone gave five improvements and 19 unresolved differences.
+
+[Mixed recall results](research/adaptive/stats/mix_table.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Study design and ablations](papers/v3/adaptive.tex)
+
 ## Algorithm
 
 For normalized keys `k` and queries `q`, with `F` of shape `(d_key, d_value)`:

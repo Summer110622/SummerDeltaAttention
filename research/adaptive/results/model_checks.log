@@ -1,0 +1,9 @@
+test_inference (research.adaptive.test_model.TestModel.test_inference) ... ok
+test_live_policies (research.adaptive.test_model.TestModel.test_live_policies) ... ok
+test_no_overlap (research.adaptive.test_model.TestModel.test_no_overlap) ... ok
+test_simplex (research.adaptive.test_model.TestModel.test_simplex) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 11.777s
+
+OK

@@ -1,0 +1,48 @@
+\section{Allocating memory for recent queries}
+\label{sec:adaptive}
+A uniform reservoir gives every position the same chance of surviving. What if the reader often asks about recent writes? We test a short window, a change in when to allocate the state, and a calibrated read for missing records. This study uses the packed representation of Section~\ref{sec:packed} with fixed precision in each comparison.
+
+\subsection{Policies and accounting}
+\paragraph{Window (W).}
+Reserve $w$ slots in a first-in, first-out queue. Only records leaving this queue enter the long-term reservoir. With $b$ slots in total and $N>w$, the final queue contains the last $w$ writes. Each earlier position survives in the reservoir with probability $(b-w)/(N-w)$. This follows by applying uniform sampling to the prefix of length $N-w$. Positions displaced from or rejected by the reservoir enter the matrix once when a matrix is active. The queue and reservoir have disjoint contents. We set $w=\min(64,b_{\rm plan}-2)$, where $b_{\rm plan}$ is the slot capacity after reserving space for any planned matrix. At least two slots remain for the prefix. The choice of 64 matches the task's recent interval.
+
+\paragraph{Dynamic allocation (D).}
+The baseline reserves the matrix before the first write. The dynamic rule starts with pairs alone. On the first overflow it shortens the reservoir to make room for the matrix, folds the released slots into the matrix in storage order, and preserves the queue. The retained prefix of the shuffled reservoir remains a uniform sample of the older positions. The update order can differ from that of a matrix reserved at the start. When all pairs fit, the state costs zero bytes. When the archive cannot hold all pairs, we also allow the development data to select a policy that continues without a matrix. The writer keeps one configuration per stream.
+
+\paragraph{Calibrated missing candidate (N).}
+Let $A$ denote a softmax average of the retained values and $F$ the query prediction from the state or its ridge refinement. A missing candidate can carry part of the attention mass. We estimate its contribution from the top score $s_1$, runner-up $s_2$, and whether the winner is in the queue. We bin $s_1+(s_1-s_2)/4$ into fourteen intervals and split each by this indicator. The prediction in each bin is
+\[
+ \widehat v=aA+rF,\quad a,r\geq0,\quad a+r\leq1.
+\]
+The missing mass $1-a$ can thus use a shrunken prediction, with zero weight on $F$ when $a=1$. We minimize squared error on development observations in the bin, adding the pooled mean loss with weight 24 observations. The 28 coefficient pairs take 224 bytes per shared configuration in FP32.
+
+\input{adaptive-results.tex}
+
+\paragraph{Matched baseline.}
+We fit all eight subsets of W, D and N separately. The label B denotes the version with none of these changes. It uses a uniform reservoir, an initially allocated matrix and the previous nearest-neighbor gate or softmax read. We retune B for the same objective as WDN, including key width, update rate and ridge penalty where applicable. The name B in the tables identifies a method, distinct from the slot count in Section~\ref{sec:packed}. The older frozen P policy is a separate control in the accompanying data. We also retune a rolling window alone and a uniform sample with a ridge prediction as an extra softmax candidate. These two controls retain 32-dimensional keys.
+
+We charge the queue, reservoir, scale factors and any matrix against one per-stream ceiling. All three formats use floating-point arithmetic. The integer matrix is re-encoded after each update. We exclude shared settings, including the calibration table, random-number generation, counters, inputs, outputs and transient workspace. The stored data and the allocated data buffer each fit the ceiling. Search effort and execution time differ across methods.
+
+\subsection{What changes when questions favor recent writes?}
+Each stream contains 512 writes. We reuse the independent and structured values, 128 sampled positions and noise levels $0,0.4,1$ of the packed study. Mixed recall gives equal weight to a uniform draw over all positions and a uniform draw over the last 64. Thus $9/16$ of the query probability falls on the last 64, since the uniform component includes them too. For a zero-based uniform index $i$, the recent index is $448+\lfloor i/8\rfloor$ and the early index is $\lfloor i/8\rfloor$. We reuse the noise vector across these queries. The early subset serves only as a diagnostic.
+
+We select settings on 16 development seeds. We then freeze them for two fresh blocks of 64 seeds each. For each seed we average per-coordinate squared errors equally over signal and noise conditions, then apply the specified query mixture. The independent units for inference are seeds. We use two-sided paired $t$ tests, with Holm correction at $.05$ across eight ceilings and three precisions for each metric, control and analysis block. Intervals are pointwise. The correction does not span all exploratory contrasts.
+
+\paragraph{Mixed recall.}
+Table~\ref{tab:adaptive-budget} reports the pooled means. WDN had lower mean error than B in all 24 cells in each block. After correction, 22 cells favored WDN in each block and all 24 did so in the pooled analysis. At 8 KiB the relative reductions were 20.1\% for FP32, 44.5\% for INT8 and 46.0\% for INT4. Some larger ceilings yield identical layouts, so these counts describe the tested grid rather than independent replications.
+
+\paragraph{Where the gain comes from.}
+At 8 KiB and INT4, WDN keeps 64 recent and 182 older records plus a 320-byte state. The mixed MSE falls from $.37483$ to $.20230$. The paired difference (WDN minus B) is $-.17253$ with a 95\% interval of $[-.17802,-.16703]$. On the recent component it falls from $.36302$ to $.02092$. On the uniform component it changes only from $.38664$ to $.38369$. For the first 64 writes it \emph{rises} from $.38421$ to $.42896$, a difference of $+.04475$ with interval $[+.03704,+.05246]$. Figure~\ref{fig:adaptive-position} shows the trade-off across ceilings. The same mixed policies increased early error in 16 of the 24 cells after correction.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{adaptive-positions.pdf}
+\caption{Effect of query position with the mixed policies held fixed. Negative differences favor WDN. The first and last 64 positions are disjoint. The mixed workload gives half the weight to uniform queries over all 512 records and half to the last 64. Bars show pointwise 95\% paired intervals across 128 seeds. The horizontal axis lists the eight tested ceilings.}
+\label{fig:adaptive-position}
+\end{figure*}
+
+\paragraph{Ablations.}
+Table~\ref{tab:adaptive-effects} contrasts WDN with its refitted alternatives. Omitting the window at 8 KiB and INT4 raises mixed MSE from $.20230$ to $.37441$. Omitting calibration raises it to $.20767$. Reserving the matrix initially gives $.20231$, effectively unchanged in that cell. Across the grid the dynamic option helped in three cells relative to WN. Each contrast allows the other parameters to change, so the three reductions cannot be added.
+
+\paragraph{Separate objectives.}
+With settings refit for uniform recall alone, WDN improves five cells over B after correction and leaves 19 unresolved. In another fit, the target is the full weighted output $\softmax(\sqrt{32}\,qK^\top)V$ computed in FP64 for unit query and key rows. WDN improves 20 cells and worsens two. Both increases occur for INT8 at 32 and 96 KiB. They are only $3.48\cdot10^{-11}$ in absolute MSE, with both methods near $9.83\cdot10^{-7}$. The ability to reproduce a weighted average and the ability to recover an individual value are distinct objectives.

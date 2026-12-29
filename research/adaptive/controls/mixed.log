@@ -1,0 +1,7 @@
+Froze 48 policies after 41.0 s
+32 / 128 55.0 s
+64 / 128 69.9 s
+96 / 128 83.6 s
+128 / 128 96.7 s
+Reproduced 26112 rows for the 34 unaltered policies.
+Rows: 36864 seconds: 99.2
