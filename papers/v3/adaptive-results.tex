@@ -2,7 +2,7 @@
 \begin{table*}[t]
 \centering
 \caption{Mixed recall after 512 writes. Each precision is fixed within its group.
-B is the baseline retuned for this objective. WDN combines the three changes.
+B and WDN use the same softmax scale grid. Each is tuned for this objective.
 The last column of each group is $100(\MSE_{\rm WDN}/\MSE_{\rm B}-1)$.
 Negative values favor WDN. Each mean uses 128 paired seeds.}
 \label{tab:adaptive-budget}
@@ -13,14 +13,14 @@ Negative values favor WDN. Each mean uses 128 paired seeds.}
 \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
 KiB & B & WDN & Change (\%) & B & WDN & Change (\%) & B & WDN & Change (\%) \\
 \midrule
-3 & 0.63690 & 0.62490 & $-1.9$ & 0.58814 & 0.42147 & $-28.3$ & 0.57805 & 0.31359 & $-45.7$ \\
-4 & 0.63074 & 0.59804 & $-5.2$ & 0.56672 & 0.33097 & $-41.6$ & 0.53662 & 0.29029 & $-45.9$ \\
-6 & 0.61639 & 0.53974 & $-12.4$ & 0.52333 & 0.29003 & $-44.6$ & 0.45269 & 0.24579 & $-45.7$ \\
-8 & 0.60373 & 0.48236 & $-20.1$ & 0.47810 & 0.26524 & $-44.5$ & 0.37483 & 0.20230 & $-46.0$ \\
-12 & 0.57733 & 0.35854 & $-37.9$ & 0.39240 & 0.21590 & $-45.0$ & 0.20096 & 0.11877 & $-40.9$ \\
-16 & 0.55231 & 0.30553 & $-44.7$ & 0.30790 & 0.16801 & $-45.4$ & 0.03384 & 0.01954 & $-42.3$ \\
-32 & 0.44962 & 0.24837 & $-44.8$ & 0.01197 & 0.01171 & $-2.1$ & 0.01995 & 0.01954 & $-2.0$ \\
-96 & 0.02698 & 0.01168 & $-56.7$ & 0.01197 & 0.01171 & $-2.1$ & 0.01995 & 0.01954 & $-2.0$ \\
+3 & 0.63487 & 0.62299 & $-1.9$ & 0.58702 & 0.42226 & $-28.1$ & 0.57639 & 0.31242 & $-45.8$ \\
+4 & 0.62809 & 0.59591 & $-5.1$ & 0.56554 & 0.33004 & $-41.6$ & 0.53215 & 0.28883 & $-45.7$ \\
+6 & 0.61506 & 0.53858 & $-12.4$ & 0.51904 & 0.28832 & $-44.5$ & 0.44903 & 0.24440 & $-45.6$ \\
+8 & 0.60187 & 0.48213 & $-19.9$ & 0.47347 & 0.26401 & $-44.2$ & 0.36713 & 0.20183 & $-45.0$ \\
+12 & 0.57671 & 0.35723 & $-38.1$ & 0.38683 & 0.21477 & $-44.5$ & 0.18955 & 0.11611 & $-38.7$ \\
+16 & 0.54982 & 0.30410 & $-44.7$ & 0.29931 & 0.16609 & $-44.5$ & 0.03225 & 0.01948 & $-39.6$ \\
+32 & 0.44466 & 0.24730 & $-44.4$ & 0.01151 & 0.01146 & $-0.5$ & 0.01963 & 0.01948 & $-0.7$ \\
+96 & 0.02549 & 0.01144 & $-55.1$ & 0.01151 & 0.01146 & $-0.5$ & 0.01963 & 0.01948 & $-0.7$ \\
 \bottomrule
 \end{tabular*}
 \end{table*}
@@ -29,7 +29,7 @@ KiB & B & WDN & Change (\%) & B & WDN & Change (\%) & B & WDN & Change (\%) \\
 \centering
 \caption{Cells with lower (L) or higher (H) MSE for WDN, or an unresolved difference (U).
 Each row is a separate family of 24 paired tests with Holm correction.
-The first and last 64 use the mixed policies without refitting.}
+The first and last 64 use the mixed policies without refitting. FIX copies WDN when no matrix is used.}
 \label{tab:adaptive-effects}
 \small
 \setlength{\tabcolsep}{3pt}
@@ -37,16 +37,37 @@ The first and last 64 use the mixed policies without refitting.}
 \toprule
 Task & Control & L & H & U \\
 \midrule
-Mixed & B & 24 & 0 & 0 \\
+Mixed & B & 22 & 0 & 2 \\
 Mixed & No window & 21 & 0 & 3 \\
-Mixed & Fixed allocation & 3 & 0 & 21 \\
-Mixed & No calibration & 24 & 0 & 0 \\
-Mixed & Window only & 21 & 0 & 3 \\
-Mixed & Sample + ridge & 21 & 0 & 3 \\
+Mixed & Fixed, refit & 3 & 0 & 21 \\
+Mixed & No mixture & 21 & 0 & 3 \\
+Mixed & No matrix & 13 & 0 & 11 \\
+Mixed & Timing only & 0 & 0 & 24 \\
 Last 64 & B & 24 & 0 & 0 \\
-First 64 & B & 5 & 16 & 3 \\
+First 64 & B & 3 & 18 & 3 \\
 Uniform & B & 5 & 0 & 19 \\
-Full output & B & 20 & 2 & 2 \\
+Full output & B & 20 & 0 & 4 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{WDN mixed MSE differences at the same storage ceiling. Each column subtracts the second format from the first. An asterisk indicates significance after Holm correction over all 24 format contrasts.}
+\label{tab:adaptive-precision}
+\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrr@{}}
+\toprule
+KiB & I8 $-$ F32 & I4 $-$ F32 & I4 $-$ I8 \\
+\midrule
+3 & $-0.20073^{*}$ & $-0.31057^{*}$ & $-0.10984^{*}$ \\
+4 & $-0.26587^{*}$ & $-0.30708^{*}$ & $-0.04121^{*}$ \\
+6 & $-0.25026^{*}$ & $-0.29418^{*}$ & $-0.04391^{*}$ \\
+8 & $-0.21812^{*}$ & $-0.28030^{*}$ & $-0.06218^{*}$ \\
+12 & $-0.14247^{*}$ & $-0.24112^{*}$ & $-0.09866^{*}$ \\
+16 & $-0.13801^{*}$ & $-0.28462^{*}$ & $-0.14661^{*}$ \\
+32 & $-0.23584^{*}$ & $-0.22781^{*}$ & $+0.00803^{*}$ \\
+96 & $+0.00002$ & $+0.00804^{*}$ & $+0.00803^{*}$ \\
 \bottomrule
 \end{tabular*}
 \end{table}

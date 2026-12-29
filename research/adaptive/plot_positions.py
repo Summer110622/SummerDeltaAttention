@@ -7,10 +7,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from .paper import ROOT, CAPS, BITS
+from .revision import RESULTS
 
 def main():
     rows = {}
-    with (ROOT/"stats"/"paired.csv").open(newline="") as f:
+    with (RESULTS/"paired.csv").open(newline="") as f:
         for r in csv.DictReader(f):
             if (r["method"], r["comparator"], r["block"]) == ("WDN","B","all"):
                 rows[r["metric"], int(r["cap"]), int(r["bits"])] = r

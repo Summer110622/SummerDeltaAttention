@@ -13,21 +13,25 @@ The V3 study routes only rejected and evicted records to the delta state. The re
 
 The [precision study](research/precision/README.md) varies the archive and recurrent state together across FP32, INT8 and packed INT4. At fixed precision, the hybrid wins 14 of 45 comparisons and the archive wins eight after Holm correction. All 22 effects replicate on 64 new seeds, which add one archive win. With each method free to select its format, the archive has lower mean MSE in five of the original 15 settings, the hybrid in one (inconclusive), and nine tie. In [additional trials](research/precision/replications/summary.csv) at 512 writes the hybrid wins at 3, 4 and 6 KiB, and the archive wins at 12 KiB. The ceilings cover persistent arrays only. The [switching study](research/sda_v3/switching_results/README.md) tests changes in query noise for the FP64 reference.
 
-### Recent and early recall under fixed precision
+### Recall at the same storage ceiling
 
-The [adaptive study](research/adaptive/README.md) tests a recent window (W), a choice of when to allocate a delta matrix (D), and fitted readout weights (N). After 512 writes, half of the queries sample all positions uniformly and half sample the last 64. The table reports mean squared error per value coordinate over 128 paired seeds. Lower is better.
+The [adaptive study](research/adaptive/README.md) tests a recent window (W), a choice of whether and when to allocate a delta matrix (D), and a fitted mixture of predictions (N). After 512 writes, half the queries sample all positions uniformly and half sample the last 64. We selected policies on 16 development seeds and froze them for two disjoint trials of 64 paired seeds each. The baseline B and WDN now share the same softmax scale choices (24, 32, 40 and 64).
 
-| Storage format at 8 KiB | Retuned baseline B | WDN | Reduction vs B | Window and fitted readout, no delta matrix |
-|---|---:|---:|---:|---:|
-| FP32 | 0.60373 | 0.48236 | 20.1% | 0.48806 |
-| INT8 | 0.47810 | 0.26524 | 44.5% | 0.27348 |
-| INT4 | 0.37483 | 0.20230 | 46.0% | 0.20256 |
+At **8 KiB**, each WDN buffer uses exactly 8,192 bytes. The table reports mean squared error per value coordinate over all 128 test seeds. Lower is better. KV uses a separately tuned window and fitted readout with no delta matrix.
 
-**The comparison depends on the baseline.** In the [paper](papers/v3/adaptive.tex), WDN improved on B at all 24 precision and capacity combinations. In a [follow-up audit](research/adaptive/audit/README.md), letting B tune its softmax scale reduced that count to **22 of 24**. INT8 at 32 and 96 KiB was inconclusive. Against the separately tuned matrix-free control in the last column, WDN improved in 13 of 24 conditions, including only INT8 at 8 KiB. Each comparison uses a separate Holm correction over 24 paired tests.
+| Format | Pairs in WDN | Baseline B | WDN | Reduction vs B | KV |
+|---|---:|---:|---:|---:|---:|
+| FP32 | 32 | 0.60187 | 0.48213 | 19.9% | 0.48675 |
+| INT8 | 136 | 0.47347 | 0.26401 | 44.2% | 0.27165 |
+| INT4 | 246 | 0.36713 | 0.20183 | 45.0% | 0.20226 |
 
-Keeping the mixed policies fixed increased error on the first 64 records in 16 conditions. Retuning for uniform queries alone yielded five improvements over B and 19 inconclusive results. Storage ceilings cover the per-stream data buffer, excluding shared parameters and temporary workspace. These CPU experiments measure synthetic recall after the last write. They provide no estimates of language-model quality, peak memory or latency.
+- **Storage precision.** [Direct paired comparisons](research/adaptive/revision/results/precision.csv) favor INT4 at the six tested ceilings from 3 to 16 KiB and INT8 at 32 KiB. At 96 KiB all three retain all 512 pairs. FP32 and INT8 outperform INT4, and the difference between FP32 and INT8 is inconclusive. Capacity and policy selection both affect this comparison.
+- **Contribution of the matrix.** WDN improves on B in 22 of 24 cells in each trial and in the pooled analysis. The two inconclusive cells are INT8 at 32 and 96 KiB. Against KV, WDN improves in 13 pooled cells, including only INT8 at 8 KiB. Changing allocation timing alone gives no significant gain in the 17 cells that actually switch. Each comparison uses Holm correction across 24 tests. All 22 pooled improvements over B also survive correction across the 216 mixed-recall contrasts.
+- **Early records.** With the mixed policies held fixed, WDN increases error on the first 64 writes in 18 pooled cells. Retuning for uniform queries alone gives five improvements over B and 19 inconclusive results.
 
-[Original results](research/adaptive/stats/mix_table.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Audit data and reproduction steps](research/adaptive/audit/README.md) · [Known numerical and retry issues](research/adaptive/audit/README.md#diagnostics)
+The ceiling covers the per-stream data buffer, including quantization scales. Shared parameters (224 bytes of mixture weights per fitted policy), counters, random generator state and workspace are separate. These CPU experiments measure synthetic recall after the last write. They do not measure language-model quality, latency or peak RAM/VRAM.
+
+[Reproduction and data](research/adaptive/revision/README.md) · [Paired results](research/adaptive/revision/results/paired.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Earlier audit](research/adaptive/audit/README.md)
 
 ## Algorithm
 

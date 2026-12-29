@@ -2,25 +2,28 @@
 import os
 for name in ('OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','OMP_NUM_THREADS'):os.environ[name]='1'
 from itertools import product
-from pathlib import Path
 import json
 import pandas as pd
 import numpy as np
 from scipy.stats import ttest_rel
-from .data import sample,dev,seeds,alphas
-from .model import ROOT,read,store
-D=ROOT/'results'
+from .data import sample,dev,alphas
+from .revision import RESULTS as D, SEEDS as seeds
+from .model import AdaptiveSDA,read,store
 def main():
     policies=json.loads((D/'policies.json').read_text())
     records=pd.read_csv(D/'test.csv.gz',float_precision='round_trip')
-    # Independently recompute 288 full public-API predictions on held-out data.
+    # Exercise all ten methods on one stream from each held-out block.
     errors=[]
     for seed,alpha in ((seeds[4],.8),(seeds[-3],0.)):
         k,v,j,q,y,t=sample(seed,alpha)
         subset=records[(records.seed==seed)&(records.alpha==alpha)].set_index(['cap','bits','method','profile','task'])
         for p in policies:
-            if p['method'] not in ('B','WDN'):continue
-            buf=store(p,k,v,j)
+            bank=AdaptiveSDA(p,seed=[seed,203,512])
+            for i in range(0,len(k),77):
+                bank.extend(k[i:i+77],v[i:i+77])
+            buf=bank.snapshot()
+            assert buf.nbytes<=bank.bank.allocated_bytes<=p['cap']*1024
+            np.testing.assert_array_equal(buf,store(p,k,v,j))
             teacher=p['profile']=='teacher'
             u,target=(q[:384],t) if teacher else (q,y)
             actual=read(p,buf,u)
@@ -30,10 +33,10 @@ def main():
                 row=subset.loc[(p['cap'],p['bits'],p['method'],p['profile'],task)]
                 assert row.bytes==buf.nbytes
                 errors.append(abs(val-row.mse))
-    assert max(errors)<2e-7
+    assert len(errors)==3360 and max(errors)<2e-7
     print('Test replay, MSEs:',len(errors),'maximum absolute difference:',max(errors),flush=True)
     # Explicitly check selected full-model dev losses, independent of the moment identities.
-    chosen=[p for p in policies if p['method']=='WDN' and (p['cap'],p['bits']) in ((3,32),(8,8),(16,4))]
+    chosen=[p for p in policies if (p['cap'],p['bits']) in ((3,32),(8,8),(16,4))]
     mse=np.zeros(len(chosen))
     for seed,a in product(dev,alphas):
         k,v,j,q,y,t=sample(seed,a)
@@ -45,9 +48,9 @@ def main():
     mse/=len(dev)*len(alphas)
     err=np.abs(mse-np.array([p['dev_mse'] for p in chosen]))
     print('Development replay, configurations:',len(mse),'maximum absolute difference:',max(err),flush=True)
-    assert len(mse)==9 and max(err)<2.e-7
+    assert len(mse)==90 and max(err)<2.e-7
     # Verify WDN vs B for both replications directly from raw errors.
-    gt=pd.read_csv(ROOT/'stats/paired.csv')
+    gt=pd.read_csv(D/'paired.csv')
     gt=gt[(gt.method=='WDN')&(gt.comparator=='B')&(gt.block=='all')]
     stats=[]
     for m in ('mix','uniform','teacher'):

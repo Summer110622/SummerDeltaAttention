@@ -16,7 +16,8 @@ _LIMIT = 1_000_000
 def _native():
     with tempfile.TemporaryDirectory() as tmp:
         so = str(Path(tmp) / 'adaptive.so')
-        subprocess.run(['g++', '-std=c++17', '-O3', '-ffp-contract=off', '-shared',
+        subprocess.run(['g++', '-std=c++17', '-O3', '-march=native', '-fno-math-errno',
+                        '-ffp-contract=off', '-shared',
                         '-fPIC', str(Path(__file__).resolve().with_name('stream.cpp')),
                         '-o', so], check=True)
         lib = ct.CDLL(so)
@@ -24,6 +25,8 @@ def _native():
     lib.stream_extend.argtypes = [I]*6 + [F] + [P]*4 + [I]
     lib.stream_fold.argtypes = [I]*5 + [F, P]
     lib.stream_extend.restype = lib.stream_fold.restype = I
+    lib.ordered_product.argtypes = [I]*3 + [P]*3
+    lib.ordered_product.restype = None
     return lib
 
 

@@ -46,3 +46,20 @@ extern "C" int stream_fold(int old_b, int new_b, int w, int d, int bits,
     std::memcpy(buf + new_b*stride, initial, 16*step);
     return -1;
 }
+#include <cmath>
+#include <cstddef>
+// Matrix dimensions have been validated by the Python caller.
+extern "C" void ordered_product(int rows, int depth, int width,
+                                 const float *left, const float *right,
+                                 float *__restrict result) {
+    for (int i = 0; i < rows; ++i) {
+        float *out = result + std::size_t(i) * width;
+        for (int col = 0; col < width; ++col) out[col] = 0.f;
+        for (int k = 0; k < depth; ++k) {
+            const float scale = left[std::size_t(i) * depth + k];
+            const float *rhs = right + std::size_t(k) * width;
+            for (int col = 0; col < width; ++col)
+                out[col] = std::fma(scale, rhs[col], out[col]);
+        }
+    }
+}

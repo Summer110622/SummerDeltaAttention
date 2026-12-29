@@ -32,6 +32,8 @@ The first value has all components one. The others are zero. In 32 dimensions ta
 
 At 512 writes and 8 KiB, we fixed P's prior parameters and varied 64 reservoir seeds. The first record was lost in 30 runs. Its predicted component exceeded $10^6$ in magnitude in 11 runs before the guard and none after. The largest magnitude among the 30 fell from $5.28\cdot10^8$ to $.10739$ or less. At 2,048 writes and 32 KiB, replacing 4 by 7 in $x$ and using $\beta=.03$ gave 26 such failures before and zero after. These are deliberately correlated keys. A bounded prediction still falls short of the target one in many cases.
 
+In this stress test the FP32 ridge normal equations are sensitive to the summation order used by the linear algebra library. We record a fixed-order FP64 reference read of the decoded FP32 vectors. We also check the live FP32 prediction against a solution of the normal equations formed by its own backend, bound the rounding error in those equations and verify that both reads agree on the exceedance counts. This change concerns the stress fixture only.
+
 We also tested two perturbed directions at 512 writes. Before normalization we added independent Gaussian noise with standard deviation $.003,.02,.05$ or $.1$ to $(1,4/7,\ldots,4/7)$ and later copies of $(1,-1/7,\ldots,-1/7)$. Later values were zero or uniform on $[-r,r]$ for $r=.01$ or $1$. We reused 64 seeds across the 12 conditions and queried the first key. The largest absolute output component exceeded 100 in 171 of 768 trials with the previous code and none with the revised code. At noise $.05$ and $r=.01$, nine of 64 exceeded $10^6$ before the change and none after. These counts describe the constructed inputs only.
 
 \paragraph{Signal after projection.}

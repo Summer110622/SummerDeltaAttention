@@ -3,43 +3,27 @@ import os
 for var in ('MKL_NUM_THREADS','OMP_NUM_THREADS','OPENBLAS_NUM_THREADS'):os.environ[var]='1'
 from collections import defaultdict
 from functools import lru_cache
-from itertools import product
 from time import monotonic
 import argparse,json,hashlib
 from multiprocessing import get_context
 import pandas as pd
 import numpy as np
-from research.precision.memory import expand,unit,features,gate,ridge
-from .data import seeds,alphas,caps,bits,sample,dev
-from .model import ROOT,layout,store,read,attention,bins
+from research.precision.memory import expand,unit,gate,ridge
+from .data import alphas,caps,bits,sample,dev,seeds as first_seeds
+from .model import layout,store,read,attention,bins,stable_product,stable_features
+from .revision import RESULTS as OUT, SEEDS as seeds, BLOCKS, METHODS
 from .stream import _native
 
-OUT=ROOT/'results'
 COLS='seed alpha cap bits method task bytes mse profile'.split()
 @lru_cache(maxsize=1)
 def policies():
     rows=json.loads((OUT/'policies.json').read_text())
     by_layout=defaultdict(list)
-    assert len(rows)==len(caps)*len(bits)*8*3
+    assert len(rows)==len(caps)*len(bits)*len(METHODS)*3
     for p in rows:
         key=p['cap'],p['bits'],p['d'],p['window'],p['retained'],p['state_bytes']
         by_layout[key].append(p)
     return by_layout
-
-def fast_features(q,x):
-    """Top two via two reductions; preserve the reference tie resolution."""
-    scores=q@x.T
-    rows=np.arange(len(scores))
-    idx=scores.argmax(1)
-    top=scores[rows,idx]
-    scores[rows,idx]=-np.inf
-    gap=top-scores.max(1)
-    scores[rows,idx]=top
-    for i in np.flatnonzero(gap<1.e-5):
-        near=np.flatnonzero(scores[i]>=top[i]-1.e-5)
-        delta=x[near].astype(float)-q[i]
-        idx[i]=near[np.sum(delta**2,axis=1).argmin()]
-    return idx,top,gap,scores
 
 def evaluate_batch(seed,alpha,verify=False,only=None):
     k,v,j,Q,Y,T=sample(seed,alpha)
@@ -61,10 +45,7 @@ def evaluate_batch(seed,alpha,verify=False,only=None):
                 x0,y0,state=expand(s,buf)
                 if not cache:
                     x,y=x0,y0
-                    idx,top,gap,scores=fast_features(q,x)
-                    if verify:
-                        for aa,bb in zip((idx,top,gap,scores),features(q,x)):
-                            np.testing.assert_array_equal(aa,bb)
+                    idx,top,gap,scores=stable_features(q,x)
                     which=bins(idx,top,gap,len(x),w)
                 else:
                     assert np.array_equal(x,x0) and np.array_equal(y,y0)
@@ -72,7 +53,7 @@ def evaluate_batch(seed,alpha,verify=False,only=None):
             buf,state=cache[key]
             mode=p['mode']
             if mode!='soft':
-                pred=q[:length]@ridge(x,y,state,p['penalty'])
+                pred=stable_product(q[:length],ridge(x,y,state,p['penalty']))
             if mode!='nearest':
                 tau=p['temperature']
                 if tau not in attention_cache:
@@ -88,7 +69,7 @@ def evaluate_batch(seed,alpha,verify=False,only=None):
                 assert mode=='soft'
                 z=avg
             if verify:
-                np.testing.assert_allclose(z,read(p,buf,Q[:length]),atol=5.e-6,rtol=1.e-5)
+                np.testing.assert_array_equal(z,read(p,buf,Q[:length]))
             err=((z-(T if teacher else Y[:length]))**2).reshape(-1,384*16).mean(1)
             assert np.isfinite(err).all()
             tasks=('teacher',) if teacher else ('uniform','recent','early')
@@ -103,19 +84,22 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('--jobs',type=int,default=6)
     args=ap.parse_args()
+    if set(seeds).intersection((*dev,*first_seeds,*range(8300000,8300128))) or len(set(seeds)) != 128:
+        raise ValueError('The replication requires 128 fresh seeds')
     _native();policies()
     digest=lambda:hashlib.sha256((OUT/'policies.json').read_bytes()).hexdigest()
     stamp=digest()
+    (OUT/'frozen.sha256').write_text(stamp+'  policies.json\n')
     print('Frozen',stamp,'groups',len(policies()),flush=True)
     start=monotonic()
     with get_context('fork').Pool(args.jobs) as pool:
-        for i,block in enumerate((seeds[:64],seeds[64:])):
+        for i,block in enumerate(BLOCKS):
             records=[]
             for step,rows in enumerate(pool.imap_unordered(seed_data,block,chunksize=1)):
                 records.extend(rows)
                 if (step+1)%8==0:print('AB'[i],step+1,round(monotonic()-start,1),flush=True)
             df=pd.DataFrame(records,columns=COLS).sort_values(COLS[:6]+['profile'])
-            assert len(df)==64*2*24*8*7 and digest()==stamp
+            assert len(df)==64*2*24*len(METHODS)*7 and digest()==stamp
             df.to_csv(OUT/('run'+'AB'[i]+'.csv.gz'),index=False,compression={'method':'gzip','mtime':0})
     with (OUT/'test.csv.gz').open('wb') as f:
         import gzip,shutil

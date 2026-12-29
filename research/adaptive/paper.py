@@ -3,6 +3,8 @@ import argparse
 import csv
 from pathlib import Path
 
+from .revision import RESULTS
+
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT.parents[1] / "papers" / "v3" / "adaptive-results.tex"
 CAPS = (3, 4, 6, 8, 12, 16, 32, 96)
@@ -11,7 +13,7 @@ BITS = (32, 8, 4)
 
 def tables():
     data = {}
-    with (ROOT / "stats" / "paired.csv").open(newline="") as f:
+    with (RESULTS / "paired.csv").open(newline="") as f:
         for row in csv.DictReader(f):
             if row["block"] == "all" and row["method"] == "WDN":
                 key = row["metric"], row["comparator"], int(row["cap"]), int(row["bits"])
@@ -23,7 +25,7 @@ def tables():
 \begin{table*}[t]
 \centering
 \caption{Mixed recall after 512 writes. Each precision is fixed within its group.
-B is the baseline retuned for this objective. WDN combines the three changes.
+B and WDN use the same softmax scale grid. Each is tuned for this objective.
 The last column of each group is $100(\MSE_{\rm WDN}/\MSE_{\rm B}-1)$.
 Negative values favor WDN. Each mean uses 128 paired seeds.}
 \label{tab:adaptive-budget}
@@ -52,7 +54,7 @@ KiB & B & WDN & Change (\%) & B & WDN & Change (\%) & B & WDN & Change (\%) \\
 \centering
 \caption{Cells with lower (L) or higher (H) MSE for WDN, or an unresolved difference (U).
 Each row is a separate family of 24 paired tests with Holm correction.
-The first and last 64 use the mixed policies without refitting.}
+The first and last 64 use the mixed policies without refitting. FIX copies WDN when no matrix is used.}
 \label{tab:adaptive-effects}
 \small
 \setlength{\tabcolsep}{3pt}
@@ -63,10 +65,10 @@ Task & Control & L & H & U \\
     contrasts = [
         ("mix", "B", "Mixed", "B"),
         ("mix", "DN", "Mixed", "No window"),
-        ("mix", "WN", "Mixed", "Fixed allocation"),
-        ("mix", "WD", "Mixed", "No calibration"),
-        ("mix", "KV-window-mix", "Mixed", "Window only"),
-        ("mix", "KV-null-ridge-mix", "Mixed", "Sample + ridge"),
+        ("mix", "WN", "Mixed", "Fixed, refit"),
+        ("mix", "WD", "Mixed", "No mixture"),
+        ("mix", "KV", "Mixed", "No matrix"),
+        ("mix", "FIX", "Mixed", "Timing only"),
         ("recent", "B", "Last 64", "B"),
         ("early", "B", "First 64", "B"),
         ("uniform", "B", "Uniform", "B"),
@@ -77,6 +79,35 @@ Task & Control & L & H & U \\
         sig = [float(r["diff"]) for r in rows if float(r["holm24"]) < .05]
         low, high = sum(v < 0 for v in sig), sum(v > 0 for v in sig)
         lines.append(f"{task} & {label} & {low} & {high} & {24-low-high}" + r" \\")
+    lines.append(r"""\bottomrule
+\end{tabular*}
+\end{table}""")
+    lines.append(r"""
+\begin{table}[t]
+\centering
+\caption{WDN mixed MSE differences at the same storage ceiling. Each column subtracts the second format from the first. An asterisk indicates significance after Holm correction over all 24 format contrasts.}
+\label{tab:adaptive-precision}
+\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrr@{}}
+\toprule
+KiB & I8 $-$ F32 & I4 $-$ F32 & I4 $-$ I8 \\
+\midrule""")
+    with (RESULTS / "precision.csv").open(newline="") as f:
+        pairs = {(int(r['cap']), int(r['bits']), int(r['comparator_bits'])): r
+                 for r in csv.DictReader(f) if r['block'] == 'all'}
+    if len(pairs) != 24:
+        raise ValueError("Expected all paired precision contrasts")
+    for c in CAPS:
+        fields = [str(c)]
+        for b, ref in ((8, 32), (4, 32), (4, 8)):
+            r = pairs[c, b, ref]
+            value = float(r["diff"])
+            expected = float(data["mix","B",c,b]["mse"]) - float(data["mix","B",c,ref]["mse"])
+            if abs(value - expected) > 1e-12:
+                raise ValueError("Inconsistent precision contrast")
+            star = "^{*}" if float(r["holm24"]) < .05 else ""
+            fields.append(f"${value:+.5f}{star}$")
+        lines.append(" & ".join(fields) + r" \\")
     lines.append(r"""\bottomrule
 \end{tabular*}
 \end{table}""")

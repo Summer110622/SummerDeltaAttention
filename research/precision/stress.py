@@ -1,13 +1,17 @@
 """Distinct-key INT4 stress, using the two original policies without refitting.
 
 Run from the repository root: python -m research.precision.stress [--check]
-The before columns use an independent NumPy replay of the old update. Verify
-them against an unmodified checkout of 146787d without changing either tree:
+The before columns use an independent NumPy replay of the old update. The
+prediction columns now record a fixed-order FP64 read of the decoded vectors.
+Commit 67fed30758a9dc12269bd94095b4b740a4fa3d5a has the original, backend-
+specific FP32 predictions. Both live FP32 reads are still checked on every
+run. Verify the old update against an unmodified checkout of 146787d:
 PYTHONPATH=/path/to/146787d python -B research/precision/stress.py --check-legacy
 """
 import argparse
 import csv
 from itertools import combinations, islice
+from math import exp, fsum, sqrt
 from pathlib import Path
 
 import numpy as np
@@ -76,10 +80,78 @@ def before(s, raw, directions, lost, beta):
     return result
 
 
+def _solve(gram, rhs):
+    """Fixed-order FP64 elimination for the small positive-definite systems."""
+    a = np.column_stack((gram, rhs)).astype(float)
+    for i in range(len(a)):
+        if not a[i, i] > 0:
+            raise ArithmeticError("Nonpositive ridge pivot")
+        a[i, i:] /= a[i, i]
+        a[i+1:, i:] -= a[i+1:, i, None] * a[i, i:]
+    solution = a[:, -1].copy()
+    for i in reversed(range(len(a))):
+        solution[:i] -= a[:i, i] * solution[i]
+    return solution
+
+
+def _ridge_pair(x, y, state, penalty):
+    """Solve the reference system and the one formed by this FP32 backend."""
+    # Every output column is identical. Form the FP32 RHS at its full width
+    # to reproduce the live GEMM dispatch, then solve for the first column.
+    identity = np.eye(x.shape[1], dtype=np.float32)
+    gram32 = x.T @ x + penalty * identity
+    rhs32 = (x.T @ y + penalty * state)[:, 0]
+    xd = x.astype(float)
+    # No BLAS reduction in the archive reference.
+    gram = np.einsum('ni,nj->ij', xd, xd, optimize=False) + penalty * identity
+    rhs = np.einsum('ni,n->i', xd, y[:, 0].astype(float), optimize=False)
+    prior = penalty * state[:, 0].astype(float)
+    rhs += prior
+
+    # Bound rounding in the FP32 normal equations before checking the solve.
+    # A product of two FP32 inputs is exact in FP64. The ridge weight is 2
+    # (an exact scale). Allow n dot-product steps, the final addition, and
+    # one extra FP32 step to cover the much smaller FP64 reduction error.
+    nu = (len(x) + 2) * 2.**-24
+    gamma = nu / (1 - nu)
+    ax = abs(xd)
+    gram_abs = np.einsum('ni,nj->ij', ax, ax, optimize=False) + penalty * identity
+    rhs_abs = np.einsum('ni,n->i', ax, abs(y[:, 0].astype(float)), optimize=False) + abs(prior)
+    if (not np.all(abs(gram32 - gram) <= gamma * gram_abs)
+            or not np.all(abs(rhs32 - rhs) <= gamma * rhs_abs)):
+        raise AssertionError("FP32 normal equations exceed dot-product error bounds")
+    return _solve(gram, rhs), _solve(gram32, rhs32)
+
+
 def measure(s, payload, query, params):
-    state = expand(s, payload)[2]
-    prediction = read(s, payload, query, params)
-    return float(np.linalg.norm(state[:, 0].astype(float))), float(prediction[0, 0])
+    """Archive a portable prediction and independently test the public reader."""
+    x, y, state = expand(s, payload)
+    live = read(s, payload, query, params)
+    q = (query[0] / sqrt(fsum(query[0]**2))).astype(np.float32).astype(float)
+    scores = np.einsum('ij,j->i', x.astype(float), q, optimize=False)
+    best = scores.argmax()
+    second = np.partition(scores, -2)[-2]
+    w, tau, h = params['gate']
+    gate = 1 / (1 + exp(-(scores[best] + w * (scores[best] - second) - tau) / h))
+    if np.count_nonzero(y[:, 0]) > 1:
+        raise AssertionError("Expected at most one nonzero target")
+    if params['penalty'] < 0:
+        # The cross-record signal is exactly zero with at most one nonzero
+        # value row, so the adaptive policy always skips the ridge fit.
+        reference = backend = state[:, 0].astype(float)
+    else:
+        reference, backend = _ridge_pair(x, y, state, params['penalty'])
+
+    def predict(column):
+        return gate * float(y[best, 0]) + (1 - gate) * fsum(q * column)
+
+    expected = predict(reference)
+    np.testing.assert_allclose(live, predict(backend), rtol=2e-6, atol=0)
+    for limit in (100., 1e6):
+        if np.any((abs(live) > limit) != (abs(expected) > limit)):
+            raise AssertionError("Live and reference amplification counts differ")
+    norm = sqrt(fsum(state[:, 0].astype(float)**2))
+    return norm, expected, float(np.max(abs(live)))
 
 
 def rows(legacy):
@@ -93,7 +165,7 @@ def rows(legacy):
             pos = lost.index(0) if 0 in lost else -1
             buf = store(s, k, v, draws, beta)
             reference = before(s, buf, directions, lost, beta)
-            norm, pred = measure(s, reference, k[:1], params)
+            norm, pred, _ = measure(s, reference, k[:1], params)
             result = dict(n=n, seed=seed, budget_bytes=s.cap, archive=s.b,
                           beta=beta, target_discard_index=pos,
                           before_norm=norm, before_prediction=pred)
@@ -101,8 +173,8 @@ def rows(legacy):
                 if not np.array_equal(reference, buf):
                     raise AssertionError(f'Legacy bytes differ for N={n}, seed={seed}')
             else:
-                actual, out = measure(s, buf, k[:1], params)
-                if not (0 <= actual <= beta*1.001 and abs(out) <= 1.001):
+                actual, out, peak = measure(s, buf, k[:1], params)
+                if not (0 <= actual <= beta*1.001 and max(abs(out), peak) <= 1.001):
                     raise AssertionError(f'Unexpected amplification for N={n}, seed={seed}')
                 result.update(after_norm=actual, after_prediction=out)
             yield result

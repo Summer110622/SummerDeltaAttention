@@ -1,5 +1,7 @@
 # 前回の対照方式を新しい 128 シードで評価する
 
+> このページは[修正前のコミット 9e0fe7b](https://github.com/Summer110622/SummerDeltaAttention/tree/9e0fe7b788cdb93ba6b4369378a20c1a5ee717d4)の結果を保存したものです。以下の再現手順はそのコミットで実行してください。修正後の方式と新しいシードの結果は[追試の記録](../revision/README.md)にあります。
+
 ## 前回の開発設定を固定した比較
 
 前回の実験一式 SDA-Attention-benchmark.zip の SHA-256 は 7e545404c5a87aac7cff42f987771bd25a5f3e98e07083c0ed871e87327240dc。[基準実装](https://github.com/Summer110622/SummerDeltaAttention/tree/bfa0f007189c13f282e5f54b2ac20b81344110c0) の保存形式と数値計算を使用している。前回の実験で 16 シードを使って選んだ読み出し規則、キー幅、係数を policies.json に収録した。開発データは 2100000〜2100015。開発結果を移植しているため、前回の ZIP がなくても再実行できる。

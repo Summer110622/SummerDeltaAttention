@@ -127,6 +127,12 @@ prediction = read_selected(s, payload, q)
 print(s, payload.nbytes, ((prediction-target)**2).mean())
 ~~~
 
+## INT4 ストレス試験の再現性
+
+2,048 件の条件では、FP32 でリッジ回帰の正規方程式を作る際の加算順序によって、OpenBLAS の計算方式間で予測に約 0.013% の相対差が生じた。現在の [amplification.csv](results/amplification.csv) は、復号済みの FP32 データから固定順の FP64 計算で得た参照予測を記録する。[以前の FP32 記録](https://github.com/Summer110622/SummerDeltaAttention/blob/67fed30758a9dc12269bd94095b4b740a4fa3d5a/research/precision/results/amplification.csv)も参照できる。
+
+実際の FP32 読み出しでは正規方程式の丸め誤差を検査し、その実装が作った方程式の FP64 解と相対許容誤差 2×10⁻⁶ で照合する。予測の絶対値が 100 または 100 万を超えるかも参照計算と照合する。Haswell、Sandybridge、SkylakeX の各カーネルで 128 行の検証を実施した。この変更はストレス試験に限る。
+
 ## 結果の読み方
 
 旧設定は[146787dの開発結果](https://github.com/Summer110622/SummerDeltaAttention/tree/146787da006c72f6ea79ba514a22a71786a1bbc1/research/precision/results)で系列長・予算・精度・方式ごとに開発MSE最小の次元を選び、同値なら32次元を優先した90設定。replications/prior.jsonに保存した。追試のfixedは旧設定、freshは再調整した設定と新規の3200000～3200063を使う。extra32、extra64、extra_freshは追加予算の結果で、順に3120000～3120031、3160000～3160063、新規の64シードを使う。各組の行別データはreplications内の同名のCSV圧縮ファイル、追加探索結果はextra.json、照合値はmanifest.jsonに収録した。
