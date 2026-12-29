@@ -1,0 +1,3 @@
+Test replay, MSEs: 672 maximum absolute difference: 0.0
+Development replay, configurations: 9 maximum absolute difference: 5.684369641656417e-11
+Verified 72 WDN vs B contrasts on both held-out blocks combined.

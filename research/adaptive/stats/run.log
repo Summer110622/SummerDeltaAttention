@@ -1,0 +1,21 @@
+controls/test.csv.gz: 129024 verified rows
+results/test.csv.gz: 344064 verified rows
+controls/mixed.csv.gz: 36864 verified rows
+summary.csv: 8208 rows
+paired.csv: 9216 rows
+counts.csv: 1536 rows
+mix WDN vs SDA lower/higher/unresolved 24 0 0
+mix WDN vs B lower/higher/unresolved 24 0 0
+mix W vs B lower/higher/unresolved 20 0 4
+mix D vs B lower/higher/unresolved 3 0 21
+mix N vs B lower/higher/unresolved 18 4 2
+uniform WDN vs SDA lower/higher/unresolved 5 0 19
+uniform WDN vs B lower/higher/unresolved 5 0 19
+uniform W vs B lower/higher/unresolved 0 0 24
+uniform D vs B lower/higher/unresolved 3 1 20
+uniform N vs B lower/higher/unresolved 8 7 9
+teacher WDN vs SDA lower/higher/unresolved 20 2 2
+teacher WDN vs B lower/higher/unresolved 20 2 2
+teacher W vs B lower/higher/unresolved 0 0 24
+teacher D vs B lower/higher/unresolved 9 0 15
+teacher N vs B lower/higher/unresolved 20 0 4

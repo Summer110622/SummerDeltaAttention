@@ -1,0 +1,61 @@
+\section{Allocating memory for recent queries}
+\label{sec:adaptive}
+A uniform reservoir gives every position the same chance of surviving. What if the reader often asks about recent writes? We test a short window, a change in when to allocate the state, and a fitted mixture of two predictions. This study uses the packed representation of Section~\ref{sec:packed} with fixed precision in each comparison.
+
+\subsection{Policies and accounting}
+\paragraph{Window (W).}
+Reserve $w$ slots in a first-in, first-out queue. Only records leaving this queue enter the long-term reservoir. With $b$ slots in total and $N>w$, the final queue contains the last $w$ writes. Each earlier position survives in the reservoir with probability $(b-w)/(N-w)$. This follows by applying uniform sampling to the prefix of length $N-w$. Positions displaced from or rejected by the reservoir enter the matrix once when a matrix is active. The queue and reservoir have disjoint contents. We set $w=\min(64,b_{\rm plan}-2)$, where $b_{\rm plan}$ is the slot capacity after reserving space for any planned matrix. At least two slots remain for the prefix. The choice of 64 matches the task's recent interval.
+
+\paragraph{Dynamic allocation (D).}
+The baseline reserves the matrix before the first write. The dynamic rule starts with pairs alone. On the first overflow it shortens the reservoir to make room for the matrix, folds the released slots into the matrix in storage order, and preserves the queue. The retained prefix of the shuffled reservoir remains a uniform sample of the older positions. The update order can differ from that of a matrix reserved at the start. When all pairs fit, the state costs zero bytes. When the archive cannot hold all pairs, we also allow the development data to select a policy that continues without a matrix. The writer keeps one configuration per stream.
+
+\paragraph{Fitted mixture (N).}
+Let $A$ denote a softmax average of the retained values and $F$ the query prediction from the state or its ridge refinement. The relative weights depend on the top score $s_1$, runner-up $s_2$, and whether the winner is in the queue. We bin $s_1+(s_1-s_2)/4$ into fourteen intervals and split each by this indicator. The prediction in each bin is
+\[
+ \widehat v=aA+rF,\quad a,r\geq0,\quad a+r\leq1.
+\]
+The remaining weight $1-a-r$ shrinks the prediction toward zero. We minimize squared error in each development bin, adding the pooled mean loss with weight 24 observations. Thus $1-a$ is a mixing weight. It may be positive even with a complete archive and has no interpretation as a calibrated probability of eviction. We round the weights to FP32, reducing $r$ if needed to keep the pair feasible. The 28 coefficient pairs occupy 224 bytes per shared configuration.
+
+\input{adaptive-results.tex}
+
+\paragraph{Why repeat the comparison?}
+Our earlier trial allowed the fitted mixture to choose among score multipliers 24, 40 and 64, while the plain softmax used 32. On the original 128 seeds, WDN improved on the baseline B in all 24 cells after adjustment. Extending the baseline grid left 22 improvements. For INT8 at 32 and 96 KiB, B selected 40 and the difference became inconclusive. We therefore repeated selection for both methods and evaluated the new comparison on fresh streams.
+
+\paragraph{Matched search.}
+We fit the eight subsets of W, D and N separately. B uses a uniform reservoir, a matrix allocated from the start and either a nearest-neighbor gate or a plain softmax. Each method may use all 32 key coordinates or renormalize the first 16. We tune the update rate and ridge penalty where applicable. For recall, both plain and mixture reads can use the same multipliers $\{24,32,40,64\}$, and for the full-output objective both can use $\{\sqrt{32},8,16\}$. A gate and a fitted mixture still have different parameter counts.
+
+\paragraph{Two additional controls.}
+KV uses a window and the fitted mixture, with all payload bytes available for pairs. It can recompute a ridge predictor on those pairs. We refit it without a persistent delta matrix. FIX copies WDN's selected width, window, update rate, read parameters and final matrix size but reserves that matrix from the start. It isolates allocation timing and the resulting order of updates. If WDN uses no matrix, the two policies coincide. Both controls differ from a window alone.
+
+We charge the queue, reservoir, scale factors and any matrix against one per-stream ceiling. All three formats use floating-point arithmetic. The integer matrix is re-encoded after each update. We exclude shared settings, including the calibration table, random-number generation, counters, inputs, outputs and transient workspace. The stored data and the allocated data buffer each fit the ceiling. Search effort and execution time differ across methods.
+
+\subsection{What changes when questions favor recent writes?}
+Each stream contains 512 writes. We reuse the independent and structured values, 128 sampled positions and noise levels $0,0.4,1$ of the packed study. Mixed recall gives equal weight to a uniform draw over all positions and a uniform draw over the last 64. Thus $9/16$ of the query probability falls on the last 64, since the uniform component includes them too. For a zero-based uniform index $i$, the recent index is $448+\lfloor i/8\rfloor$ and the early index is $\lfloor i/8\rfloor$. We reuse the noise vector across these queries. The early subset serves only as a diagnostic.
+
+We select settings on 16 development seeds and freeze them before two disjoint blocks of 64 new seeds. Each seed contributes one mean per method and condition, with equal weights for signal types and noise levels. We use two-sided paired $t$ tests at $.05$ with Holm correction across 24 cells per metric, control and block. For pooled mixed recall we additionally correct across all 216 method contrasts. A separate family of 24 paired tests compares the three precision pairs over eight ceilings. Intervals are pointwise. A zero-variance difference receives $p=1$. Several ceilings give identical configurations, so the cell counts describe this grid and do not count independent replications.
+
+\paragraph{Mixed recall.}
+Table~\ref{tab:adaptive-budget} shows the pooled means. WDN improves on B in 22 of 24 cells after correction in each block and in the pooled analysis. These 22 pooled improvements survive correction across all 216 mixed contrasts. The two unresolved cells are INT8 at 32 and 96 KiB. Both use the same complete archive. At 8 KiB the relative reductions are 19.9\% for FP32, 44.2\% for INT8 and 45.0\% for INT4.
+
+\paragraph{Comparing formats directly.}
+At 8 KiB, all three WDN policies spend exactly 8,192 bytes. FP32 keeps 32 pairs, INT8 keeps 136 and INT4 keeps 246. Among the tested ceilings, INT4 has significantly lower error than both alternatives from 3 through 16 KiB. At 32 KiB, INT8 and INT4 both hold every pair, and INT8 has lower error. At 96 KiB all three formats hold every pair. Both FP32 and INT8 outperform INT4. The INT8 minus FP32 difference is $+.000017$ with adjusted $p=.066$ (Table~\ref{tab:adaptive-precision}). Each format can use a different policy. The comparisons include the effect of storage capacity.
+
+\paragraph{Which queries benefit?}
+With INT4 at 8 KiB, WDN stores 64 recent and 182 older records plus a 320-byte state. Mixed MSE falls from $.36713$ to $.20183$. The paired difference (WDN minus B) is $-.16530$ with 95\% interval $[-.16993,-.16066]$. The recent component falls from $.35162$ to $.02121$. The uniform component changes from $.38264$ to $.38246$. For the first 64 writes MSE rises from $.38788$ to $.43645$, with difference $+.04857$ and interval $[+.04163,+.05552]$. Early error increases in 18 of the 24 cells after correction (Figure~\ref{fig:adaptive-position}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{adaptive-positions.pdf}
+\caption{Effect of query position with the mixed policies held fixed. Negative differences favor WDN. The first and last 64 positions are disjoint. The mixed workload gives half the weight to uniform queries over all 512 records and half to the last 64. Bars show pointwise 95\% paired intervals across 128 seeds. The horizontal axis lists the eight tested ceilings.}
+\label{fig:adaptive-position}
+\end{figure*}
+
+\paragraph{What does the matrix contribute?}
+Against the refitted matrix-free KV control, WDN improves 13 cells (Table~\ref{tab:adaptive-effects}). At 8 KiB, only the INT8 advantage over KV is significant. With INT4 at this ceiling KV obtains $.20226$ versus $.20183$ for WDN. The difference $-.00043$ has interval $[-.00136,+.00051]$. The large reduction relative to B cannot be attributed to the matrix alone.
+
+WDN improves three cells over the refitted WN. In all three WDN uses zero matrix bytes. At 12 KiB with FP32 it selects pairs alone. At 16 KiB with INT4 and 96 KiB with FP32 the archive holds all 512 pairs. In the 17 cells where WDN actually switches, FIX gives no significant difference after correction. This does not establish equivalence.
+
+Removing W or N and retuning the remaining parameters gives higher error in 21 cells each. Removing the queue also removes its membership indicator from the mixture. These contrasts describe combinations of choices. Their effects need not add.
+
+\paragraph{Separate objectives.}
+Fitting for uniform recall alone gives five improvements over B and 19 unresolved comparisons. In another fit we approximate the full output $\softmax(\sqrt{32}\,qK^\top)V$ computed in FP64 on unit query and key rows. WDN improves 20 cells over B and leaves four unresolved. Reproducing an average of values and recovering an individual value are different objectives.
