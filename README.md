@@ -15,9 +15,19 @@ The [precision study](research/precision/README.md) varies the archive and recur
 
 ### Recent and early recall under fixed precision
 
-The [adaptive study](research/adaptive/README.md) combines a recent window, on-overflow state allocation and a calibrated fallback for missing records. With half of the questions drawn from the last 64 of 512 writes and half drawn uniformly, the combined policy reduced MSE against a retuned baseline at all 24 combinations of storage precision and capacity after Holm correction on 128 paired seeds. The same policies increased error on the first 64 records in 16 cells. Fitting for uniform recall alone gave five improvements and 19 unresolved differences.
+The [adaptive study](research/adaptive/README.md) tests a recent window (W), a choice of when to allocate a delta matrix (D), and fitted readout weights (N). After 512 writes, half of the queries sample all positions uniformly and half sample the last 64. The table reports mean squared error per value coordinate over 128 paired seeds. Lower is better.
 
-[Mixed recall results](research/adaptive/stats/mix_table.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Study design and ablations](papers/v3/adaptive.tex)
+| Storage format at 8 KiB | Retuned baseline B | WDN | Reduction vs B | Window and fitted readout, no delta matrix |
+|---|---:|---:|---:|---:|
+| FP32 | 0.60373 | 0.48236 | 20.1% | 0.48806 |
+| INT8 | 0.47810 | 0.26524 | 44.5% | 0.27348 |
+| INT4 | 0.37483 | 0.20230 | 46.0% | 0.20256 |
+
+**The comparison depends on the baseline.** In the [paper](papers/v3/adaptive.tex), WDN improved on B at all 24 precision and capacity combinations. In a [follow-up audit](research/adaptive/audit/README.md), letting B tune its softmax scale reduced that count to **22 of 24**. INT8 at 32 and 96 KiB was inconclusive. Against the separately tuned matrix-free control in the last column, WDN improved in 13 of 24 conditions, including only INT8 at 8 KiB. Each comparison uses a separate Holm correction over 24 paired tests.
+
+Keeping the mixed policies fixed increased error on the first 64 records in 16 conditions. Retuning for uniform queries alone yielded five improvements over B and 19 inconclusive results. Storage ceilings cover the per-stream data buffer, excluding shared parameters and temporary workspace. These CPU experiments measure synthetic recall after the last write. They provide no estimates of language-model quality, peak memory or latency.
+
+[Original results](research/adaptive/stats/mix_table.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Audit data and reproduction steps](research/adaptive/audit/README.md) · [Known numerical and retry issues](research/adaptive/audit/README.md#diagnostics)
 
 ## Algorithm
 
