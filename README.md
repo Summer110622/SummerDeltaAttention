@@ -33,6 +33,20 @@ The ceiling covers the per-stream data buffer, including quantization scales. Sh
 
 [Reproduction and data](research/adaptive/revision/README.md) · [Paired results](research/adaptive/revision/results/paired.csv) · [Japanese report](research/adaptive/SDA-Adaptive-results.pdf) · [Earlier audit](research/adaptive/audit/README.md)
 
+## Experimental SafeSDA decode cache
+
+The opt-in `SafeSDA` NumPy reference retains important prefix K/V according to
+causal attention mass, protects a rolling recent window, and restricts the
+delta-assisted ridge correction to 10% of the exact-archive output norm.
+An optional device-resident PyTorch implementation supports FP16, BF16 and FP32 KV.
+Both support grouped-query attention, explicit per-KV-head byte ceilings,
+and matched no-delta and equal-budget pure-KV controls. It does not change the
+existing SDA APIs or published benchmarks. The correction bound is not a
+guarantee of generation quality; delta-specific gains in real LLMs remain
+unproven.
+
+[API, equations, scope and example](docs/benchmarks/safe-sda.md)
+
 ## Algorithm
 
 For normalized keys `k` and queries `q`, with `F` of shape `(d_key, d_value)`:
