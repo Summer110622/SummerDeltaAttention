@@ -14,9 +14,44 @@ class TestSafeSDA(unittest.TestCase):
         self.q = self.rng.normal(size=(6, 20, 4)).astype("f")
 
     def cache(self, **kwargs):
-        args = dict(budget_bytes=4*3*4 + 6*(4+3)*4, recent_window=2)
+        args = dict(gate="adaptive", budget_bytes=4*3*4 + 6*(4+3)*4, recent_window=2)
         args.update(kwargs)
         return SafeSDA.from_prefix(self.k, self.v, self.q, **args)
+
+
+    def test_exact_until_discard_and_transaction(self):
+        x = np.ones((1, 1))
+        empty = x[:, :0, None]
+        for mode in ("fixed", "adaptive"):
+            c = SafeSDA(empty, empty, empty, budget_bytes=20, gate=mode)
+            for _ in range(2):
+                out, info = c.step(x, x, x, details=True)
+                np.testing.assert_array_equal(out, x)
+                np.testing.assert_array_equal(info["gate"], 0)
+                self.assertEqual(c.discarded_count, 0)
+            with patch.object(SafeSDA, "read", side_effect=FloatingPointError):
+                with self.assertRaises(FloatingPointError):
+                    c.step(x, -x, -x)
+            self.assertEqual(c.discarded_count, 0)
+            np.testing.assert_array_equal(c.archive()[1], 1)
+            np.testing.assert_array_equal(c.delta_state(), 0)
+            _, info = c.step(x, x, x, details=True)
+            self.assertEqual(c.discarded_count, 1)
+            self.assertEqual(info["gate"][0], .25 if mode == "adaptive" else 1.)
+
+    def test_gate_per_query_and_prefix_rejection(self):
+        with self.assertRaises(ValueError):
+            self.cache(gate="invalid")
+        c, fixed = self.cache(gate="adaptive"), self.cache(gate="fixed")
+        q = self.q[:, -1]
+        _, info = c.read(q, details=True)
+        _, baseline = fixed.read(q, details=True)
+        self.assertEqual(c.discarded_count, 15)
+        for h in range(6):
+            scores = c.archive()[0][h//3].astype(float) @ q[h] / 2
+            expected = 1 - 1 / np.exp(scores-scores.max()).sum()
+            self.assertAlmostEqual(info["gate"][h], expected)
+            np.testing.assert_allclose(info["correction"][h], expected*baseline["correction"][h])
 
     def test_causal_mass_matches_independent_scalar(self):
         mass = causal_attention_mass(self.k, self.q, observation_window=7)
@@ -70,7 +105,7 @@ class TestSafeSDA(unittest.TestCase):
         self.assertEqual(c.payload_bytes_per_head, c.budget_bytes)
 
     def test_ridge_and_trust_region_independent_equation(self):
-        c = self.cache()
+        c = self.cache(gate="fixed")
         qo = self.q[:, -1].astype("d")
         output, info = c.read(qo, details=True)
         k, v = c.archive()

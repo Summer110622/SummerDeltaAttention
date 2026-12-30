@@ -20,7 +20,39 @@ class TestSafeSDATorch(unittest.TestCase):
         self.q = rng.normal(size=(6,20,4)).astype("f")
         self.args = dict(budget_bytes=48+28*6,recent_window=2)
 
+
+    def test_failed_cast_does_not_commit_and_retry_matches(self):
+        empty = torch.empty(1, 0, 1)
+        x = torch.ones(1, 1)
+        for count in (0, 1, 2, 3):
+            cache, ref = [SafeSDATorch(empty, empty, empty, budget_bytes=20) for _ in range(2)]
+            for i in range(count):
+                for c in (cache, ref):
+                    out, info = c.step(x.half(), x, x, details=True)
+                    if i < 2:
+                        self.assertEqual(out.item(), 1.)
+                        self.assertEqual(info["gate"].item(), 0.)
+            with self.assertRaises(FloatingPointError):
+                cache.step(x.half(), 2*x, 200000*x)
+            self.assertEqual(cache.retained_count, ref.retained_count)
+            self.assertEqual(cache.discarded_count, ref.discarded_count)
+            torch.testing.assert_close(cache.archive(), ref.archive())
+            torch.testing.assert_close(cache.delta_state(), ref.delta_state())
+            torch.testing.assert_close(cache.step(x, x, -x), ref.step(x, x, -x))
+
+    def test_gate_modes(self):
+        args = list(map(torch.from_numpy, (self.k, self.v, self.q)))
+        with self.assertRaises(ValueError):
+            SafeSDATorch(*args, gate=None, **self.args)
+        for mode in ("adaptive", "fixed"):
+            c = SafeSDATorch(*args, gate=mode, **self.args)
+            ref = SafeSDA(self.k, self.v, self.q, gate=mode, **self.args)
+            _, info = c.read(args[2][:, -1], details=True)
+            _, expected = ref.read(self.q[:, -1], details=True)
+            np.testing.assert_allclose(info["gate"].numpy(), expected["gate"], atol=2e-6)
+
     def test_float32_parity_over_decode(self):
+        self.args["gate"] = "adaptive"
         ref = SafeSDA.from_prefix(self.k,self.v,self.q,**self.args)
         t = SafeSDATorch.from_prefix(torch.from_numpy(self.k),torch.from_numpy(self.v),torch.from_numpy(self.q),**self.args)
         np.testing.assert_array_equal(t.archive()[0].numpy(),ref.archive()[0])

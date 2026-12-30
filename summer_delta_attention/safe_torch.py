@@ -5,6 +5,8 @@ model downloads, model patching, or new dependency in the NumPy package.
 """
 from __future__ import annotations
 
+from copy import copy
+
 from functools import wraps
 
 import torch
@@ -78,7 +80,7 @@ class SafeSDATorch:
     def __init__(self, keys, values, queries, *, budget_bytes, recent_window=64,
                  observation_window=16, beta=.2, ridge=32., mix=.1,
                  relative_clip=.1, scale=None, storage_dtype=None,
-                 delta_enabled=True, archive_capacity=None):
+                 delta_enabled=True, archive_capacity=None, gate="fixed"):
         k = _tensor(keys,"keys")
         v = _tensor(values,"values",k.device)
         q = _tensor(queries,"queries",k.device)
@@ -91,6 +93,9 @@ class SafeSDATorch:
             raise ValueError("invalid prefix/GQA dimensions")
         self.groups,self.heads,self.key_dim,self.value_dim = g,h,d,dv
         self.device = k.device
+        if not isinstance(gate, str) or gate not in ("fixed", "adaptive"):
+            raise ValueError("gate must be 'adaptive' or 'fixed'")
+        self.gate = gate
         self.budget_bytes = _integer("budget_bytes",budget_bytes,1)
         recent_window = _integer("recent_window",recent_window,1)
         observation_window = _integer("observation_window",observation_window,1)
@@ -118,6 +123,7 @@ class SafeSDATorch:
         w = min(recent_window,self.capacity-1,n)
         self._older = min(self.capacity-1-w,n-w)
         self._recent = w
+        self.discarded_count = n - self.retained_count
         if n:
             mass = causal_attention_mass_torch(k,q,scale=self.scale,observation_window=observation_window)
             for j in range(g):
@@ -172,7 +178,7 @@ class SafeSDATorch:
         q = _tensor(query,"query",self.device,(self.heads,self.key_dim))
         if not self.retained_count:
             a = torch.zeros((self.heads,self.value_dim),device=self.device,dtype=torch.float32)
-            info = {"base":a.clone(),"correction":a.clone(),"fallback":torch.zeros(self.heads,device=self.device,dtype=torch.bool)}
+            info = {"base":a.clone(),"correction":a.clone(),"gate":a[:,0].clone(),"fallback":torch.zeros(self.heads,device=self.device,dtype=torch.bool)}
             out = a.to(query.dtype)
             return (out,info) if details else out
         x = self._keys[:,:self.retained_count].float()
@@ -181,10 +187,16 @@ class SafeSDATorch:
         score = (q@x.transpose(-1,-2))*self.scale
         if not bool(torch.isfinite(score).all()):
             raise FloatingPointError("nonfinite attention scores")
-        a = score.softmax(-1)@y
+        weights = score.softmax(-1)
+        a = weights @ y
+        gate = torch.zeros_like(a[..., 0])
         c = torch.zeros_like(a)
         fallback = torch.zeros(a.shape[:2],device=self.device,dtype=torch.bool)
-        if self.delta_enabled and self.mix and self.relative_clip:
+        if self.discarded_count and self.delta_enabled and self.mix and self.relative_clip:
+            gate.fill_(1.)
+            if self.gate == "adaptive":
+                pressure = min(1., self.discarded_count / self.retained_count)
+                gate = pressure * (1. - weights.amax(dim=-1))
             u = _unit(x)
             ut = u.transpose(-1,-2)
             r, status = torch.linalg.solve_ex(ut@u+self.ridge*torch.eye(self.key_dim,device=self.device,dtype=torch.float32),
@@ -196,6 +208,7 @@ class SafeSDATorch:
             valid = (status==0)[:,None] & torch.isfinite(trial).all(-1) & torch.isfinite(norm[...,0])
             c = torch.where(valid[...,None],trial*torch.minimum(torch.ones_like(limit),limit/norm.clamp_min(1e-12)),c)
             fallback = ~valid
+            c = gate[..., None] * c
         a,c = a.reshape(self.heads,self.value_dim),c.reshape(self.heads,self.value_dim)
         result = (a+c).to(query.dtype)
         # Rounding to a low-precision query dtype can overflow near its limit;
@@ -207,7 +220,9 @@ class SafeSDATorch:
             fallback = fallback.reshape(self.heads) | bad
         if not bool(torch.isfinite(result).all()):
             raise FloatingPointError("archive output exceeds query dtype range")
-        info = {"base":a,"correction":c,"fallback":fallback.reshape(self.heads)}
+        fallback = fallback.reshape(self.heads)
+        gate = gate.reshape(self.heads).masked_fill(fallback, 0.)
+        info = {"base":a,"correction":c,"gate":gate,"fallback":fallback}
         return (result,info) if details else result
 
     @torch.no_grad()
@@ -216,18 +231,28 @@ class SafeSDATorch:
         _tensor(query,"query",self.device,(self.heads,self.key_dim))
         k = self._packed(_tensor(key,"key",self.device,(self.groups,self.key_dim)))
         v = self._packed(_tensor(value,"value",self.device,(self.groups,self.value_dim)))
+        # Stage the append and any eviction until the output cast succeeds.
+        candidate = copy(self)
+        candidate._keys = self._keys.clone()
+        candidate._values = self._values.clone()
         end = self.retained_count
         if end == self.capacity:
+            candidate.discarded_count += 1
             if self.delta_enabled:
-                updated = torch.stack([self._updated(self._state[g],self._keys[g,self._older],
-                                                      self._values[g,self._older]) for g in range(self.groups)])
-                self._state.copy_(updated)
-            # clone avoids overlapping source/destination in PyTorch.
-            self._keys[:,self._older:end-1] = self._keys[:,self._older+1:end].clone()
-            self._values[:,self._older:end-1] = self._values[:,self._older+1:end].clone()
+                candidate._state = torch.stack([
+                    self._updated(self._state[g], self._keys[g, self._older],
+                                  self._values[g, self._older])
+                    for g in range(self.groups)
+                ])
+            candidate._keys[:, self._older:end-1] = self._keys[:, self._older+1:end]
+            candidate._values[:, self._older:end-1] = self._values[:, self._older+1:end]
             end -= 1
         else:
-            self._recent += 1
-        self._keys[:,end] = k
-        self._values[:,end] = v
-        return self.read(query,details=details)
+            candidate._recent += 1
+        candidate._keys[:, end] = k
+        candidate._values[:, end] = v
+        result = candidate.read(query, details=details)
+        self._keys, self._values, self._state = candidate._keys, candidate._values, candidate._state
+        self._recent = candidate._recent
+        self.discarded_count = candidate.discarded_count
+        return result

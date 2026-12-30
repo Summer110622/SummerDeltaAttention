@@ -17,7 +17,7 @@ G, H, N, D = 2, 6, 512, 32
 K = rng.normal(size=(G, N, D)).astype(np.float32)
 V = rng.normal(size=(G, N, D)).astype(np.float32)
 Q = rng.normal(size=(H, N, D)).astype(np.float32)
-options = dict(budget_bytes=40*1024, recent_window=64)
+options = dict(budget_bytes=40*1024, recent_window=64, gate="adaptive")
 sda = SafeSDA.from_prefix(K, V, Q, **options)
 # No-matrix control, identical retained archive:
 matched = SafeSDA.from_prefix(K, V, Q, **options,
@@ -27,7 +27,7 @@ pure = SafeSDA.from_prefix(K, V, Q, **options, delta_enabled=False)
 q, k, v = Q[:, -1], K[:, -1], V[:, -1]  # illustrative new token only
 output, diagnostics = sda.step(q, k, v, details=True)
 print(output.shape, sda.payload_bytes_per_head)
-# (H,D); diagnostics: base, correction, fallback
+# (H,D); diagnostics: base, correction, gate, fallback
 ```
 
 ### Optional PyTorch implementation (CPU / device-native)
@@ -96,8 +96,25 @@ R = solve(U.T @ U + lambda * I, U.T @ Y + lambda * S)
 b = normalize(q) @ R
 c = mix * (b - a)
 c = c * min(1, relative_clip * norm(a) / max(norm(c), 1e-12))
-out = a + c
+out = a + gate * c
 ```
+
+Before the first rejected prefix record or rolling eviction, both modes
+return archive attention directly and skip the solve. After a discard,
+`gate="fixed"` (default) uses multiplier 1. With `gate="adaptive"`, each
+query head uses `min(1, discarded_count / retained_count) * (1 - max(p))`,
+where p is that head's current archive softmax. This heuristic attenuates
+the clipped correction when few records are missing or one retained key
+dominates. With one retained key the adaptive multiplier is always zero.
+No future queries, labels or learned parameters are used. Diagnostics report
+the multiplier (zero for bypass/fallback) and the final gated correction.
+See [paired comparisons](../../research/safe_gate/README.md).
+
+Each step stages a copy of the K/V arrays and, on eviction, a new delta
+state. Only a successful read including output conversion commits the arrays
+and counts. Exceptions leave the prior cache available for retry. Staging
+can temporarily duplicate the persistent payload and adds O(B*(Dk+Dv))
+copy work per KV head. This workspace is outside the persistent budget.
 
 Defaults are beta=0.2, lambda=32, mix=0.1 and relative_clip=0.1. The final
 two parameters are restricted to [0,0.1]; the correction norm is bounded by

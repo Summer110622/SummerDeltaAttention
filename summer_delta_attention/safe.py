@@ -6,6 +6,8 @@ This is a NumPy reference, not a fused kernel or a replacement for prefill.
 """
 from __future__ import annotations
 
+from copy import copy
+
 from numbers import Integral, Real
 
 import numpy as np
@@ -86,7 +88,7 @@ class SafeSDA:
     def __init__(self, keys, values, queries, *, budget_bytes, recent_window=64,
                  observation_window=16, beta=0.2, ridge=32.0, mix=0.1,
                  relative_clip=0.1, scale=None, storage_dtype=np.float32,
-                 delta_enabled=True, archive_capacity=None):
+                 delta_enabled=True, archive_capacity=None, gate="fixed"):
         k = _real_array(keys, "keys")
         v = _real_array(values, "values")
         q = _real_array(queries, "queries")
@@ -101,6 +103,9 @@ class SafeSDA:
         self.heads = q.shape[0]
         self.key_dim = d
         self.value_dim = v.shape[-1]
+        if not isinstance(gate, str) or gate not in ("fixed", "adaptive"):
+            raise ValueError("gate must be 'adaptive' or 'fixed'")
+        self.gate = gate
         self.budget_bytes = _integer("budget_bytes", budget_bytes, 1)
         self.recent_window = _integer("recent_window", recent_window, 1)
         observation_window = _integer("observation_window", observation_window, 1)
@@ -132,6 +137,7 @@ class SafeSDA:
         w = min(self.recent_window, self.capacity - 1, n)
         self._older = min(self.capacity - 1 - w, n - w)
         self._recent = w
+        self.discarded_count = n - self.retained_count
         if n:
             mass = causal_attention_mass(k, q, scale=self.scale, observation_window=observation_window)
             for j in range(g):
@@ -191,7 +197,7 @@ class SafeSDA:
         q = _real_array(query, "query", (self.heads, self.key_dim))
         if not self.retained_count:
             out = np.zeros((self.heads, self.value_dim), np.float64)
-            info = {"base": out.copy(), "correction": out.copy(), "fallback": np.zeros(self.heads, bool)}
+            info = {"base": out.copy(), "correction": out.copy(), "gate": np.zeros(self.heads), "fallback": np.zeros(self.heads, bool)}
             return (out, info) if details else out
         x = self._keys[:, :self.retained_count].astype(np.float64)
         y = self._values[:, :self.retained_count].astype(np.float64)
@@ -199,10 +205,16 @@ class SafeSDA:
         scores = (q @ x.swapaxes(-1, -2)) * self.scale
         if not np.isfinite(scores).all():
             raise FloatingPointError("nonfinite attention scores")
-        a = _softmax(scores) @ y
+        weights = _softmax(scores)
+        a = weights @ y
+        gate = np.zeros(a.shape[:2])
         correction = np.zeros_like(a)
         fallback = np.zeros(a.shape[:2], dtype=bool)
-        if self.delta_enabled and self.mix and self.relative_clip:
+        if self.discarded_count and self.delta_enabled and self.mix and self.relative_clip:
+            gate.fill(1.)
+            if self.gate == "adaptive":
+                pressure = min(1., self.discarded_count / self.retained_count)
+                gate = pressure * (1. - weights.max(axis=-1))
             xn = _unit(x)
             identity = np.eye(self.key_dim)
             for g in range(self.groups):
@@ -215,14 +227,15 @@ class SafeSDA:
                         raise FloatingPointError("nonfinite correction")
                     limit = self.relative_clip * np.linalg.norm(a[g], axis=-1, keepdims=True)
                     norm = np.linalg.norm(c, axis=-1, keepdims=True)
-                    correction[g] = c * np.minimum(1., limit / np.maximum(norm, 1e-12))
+                    correction[g] = gate[g, :, None] * c * np.minimum(1., limit / np.maximum(norm, 1e-12))
                 except (np.linalg.LinAlgError, FloatingPointError):
                     # Never inject an invalid ridge readout into attention.
                     fallback[g] = True
+                    gate[g] = 0.
         base = a.reshape(self.heads, self.value_dim)
         corr = correction.reshape(base.shape)
         out = base + corr
-        info = {"base": base, "correction": corr, "fallback": fallback.reshape(self.heads)}
+        info = {"base": base, "correction": corr, "gate": gate.reshape(self.heads), "fallback": fallback.reshape(self.heads)}
         return (out, info) if details else out
 
     def step(self, query, key, value, *, details=False):
@@ -235,17 +248,28 @@ class SafeSDA:
         q = _real_array(query, "query", (self.heads, self.key_dim))
         k = self._packed(_real_array(key, "key", (self.groups, self.key_dim)), "key")
         v = self._packed(_real_array(value, "value", (self.groups, self.value_dim)), "value")
+        # Stage the append and any eviction until the output cast succeeds.
+        candidate = copy(self)
+        candidate._keys = self._keys.copy()
+        candidate._values = self._values.copy()
         end = self.retained_count
         if end == self.capacity:
+            candidate.discarded_count += 1
             if self.delta_enabled:
-                updated = np.stack([self._updated(self._state[g], self._keys[g, self._older],
-                                                   self._values[g, self._older]) for g in range(self.groups)])
-                self._state[:] = updated
-            self._keys[:, self._older:end-1] = self._keys[:, self._older+1:end]
-            self._values[:, self._older:end-1] = self._values[:, self._older+1:end]
+                candidate._state = np.stack([
+                    self._updated(self._state[g], self._keys[g, self._older],
+                                  self._values[g, self._older])
+                    for g in range(self.groups)
+                ])
+            candidate._keys[:, self._older:end-1] = self._keys[:, self._older+1:end]
+            candidate._values[:, self._older:end-1] = self._values[:, self._older+1:end]
             end -= 1
         else:
-            self._recent += 1
-        self._keys[:, end] = k
-        self._values[:, end] = v
-        return self.read(q, details=details)
+            candidate._recent += 1
+        candidate._keys[:, end] = k
+        candidate._values[:, end] = v
+        result = candidate.read(q, details=details)
+        self._keys, self._values, self._state = candidate._keys, candidate._values, candidate._state
+        self._recent = candidate._recent
+        self.discarded_count = candidate.discarded_count
+        return result

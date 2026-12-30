@@ -38,6 +38,9 @@ The ceiling covers the per-stream data buffer, including quantization scales. Sh
 The opt-in `SafeSDA` NumPy reference retains important prefix K/V according to
 causal attention mass, protects a rolling recent window, and restricts the
 delta-assisted ridge correction to 10% of the exact-archive output norm.
+Both backends bypass correction until the first discard and commit each step
+only after a successful read. Set `gate="adaptive"` for a per-query-head gate.
+The fixed gate remains the default after [paired synthetic tests](research/safe_gate/README.md).
 An optional device-resident PyTorch implementation supports FP16, BF16 and FP32 KV.
 Both support grouped-query attention, explicit per-KV-head byte ceilings,
 and matched no-delta and equal-budget pure-KV controls. It does not change the
